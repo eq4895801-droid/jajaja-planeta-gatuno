@@ -118,27 +118,40 @@ export class PlanetAudioEngine {
     cloudDensity: number,
     rainFactor = 0,
     windFactor = 0.16,
+    isWarmPlanet = false,
   ): void {
     if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
-    // Gentle wind swells with passing clouds, autumn breeze & stronger winter gusts
+    // Gentle wind swells on Planeta Gatuno; warmer, drier arid desert breeze on Solis
     if (this.windGain && this.windFilter) {
-      const gust = 0.5 + 0.5 * Math.sin(elapsedSec * (0.37 + windFactor * 0.45)) * Math.cos(elapsedSec * 0.19);
-      const targetGain = 0.016 + cloudDensity * 0.024 + windFactor * 0.055 + gust * (0.014 + windFactor * 0.032);
-      const targetFreq = 240 + cloudDensity * 180 + windFactor * 300 + gust * 180;
-      this.windGain.gain.setTargetAtTime(targetGain, now, 0.35);
-      this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.35);
+      if (isWarmPlanet) {
+        const dryGust = 0.5 + 0.5 * Math.sin(elapsedSec * 0.29) * Math.cos(elapsedSec * 0.14 + 0.7);
+        const warmGain = 0.028 + dryGust * 0.036;
+        const warmFreq = 520 + dryGust * 380;
+        this.windGain.gain.setTargetAtTime(warmGain, now, 0.45);
+        this.windFilter.frequency.setTargetAtTime(warmFreq, now, 0.45);
+        this.windFilter.Q.setTargetAtTime(1.55, now, 0.45);
+      } else {
+        const gust = 0.5 + 0.5 * Math.sin(elapsedSec * (0.37 + windFactor * 0.45)) * Math.cos(elapsedSec * 0.19);
+        const targetGain = 0.016 + cloudDensity * 0.024 + windFactor * 0.055 + gust * (0.014 + windFactor * 0.032);
+        const targetFreq = 240 + cloudDensity * 180 + windFactor * 300 + gust * 180;
+        this.windGain.gain.setTargetAtTime(targetGain, now, 0.35);
+        this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.35);
+        this.windFilter.Q.setTargetAtTime(0.9, now, 0.35);
+      }
     }
 
-    // Soft steady filtered winter rain patter
+    // Soft steady filtered winter rain patter (disabled on arid Solis)
     if (this.rainGain && this.rainFilter) {
       const patter = 0.88 + 0.12 * Math.sin(elapsedSec * 1.9) * Math.cos(elapsedSec * 0.7);
-      const targetRain = rainFactor > 0.01 ? rainFactor * 0.095 * patter : 0.0001;
+      const targetRain = !isWarmPlanet && rainFactor > 0.01 ? rainFactor * 0.095 * patter : 0.0001;
       const targetRainFreq = 1450 + windFactor * 650;
       this.rainGain.gain.setTargetAtTime(targetRain, now, 0.45);
       this.rainFilter.frequency.setTargetAtTime(targetRainFreq, now, 0.45);
     }
+
+    if (isWarmPlanet) return; // Distinct dry desert ambience on Solis (no forest birds or rain)
 
     // Daytime melodic soft birdsong (quiets naturally during winter rain)
     if (sunAltitude > 0.04 && rainFactor < 0.45) {

@@ -23,7 +23,7 @@ import type {
   YarnBallNetState,
 } from '../shared/types';
 import { createRng } from '../shared/planetMath';
-import { generateCatMorphology } from '../shared/catMorphology';
+import { generateCatMorphology, pickUniqueGenderedName } from '../shared/catMorphology';
 
 const PLAYER_ID_KEY = 'planeta_gatuno_permanent_player_id';
 const FRIENDS_BACKUP_KEY = 'planeta_gatuno_friends_backup_v1';
@@ -56,13 +56,6 @@ const LOCAL_FUR_PATTERNS: CatDNA['pattern'][] = [
   'tabby', 'tabby', 'tabby', 'dappled', 'siamese', 'bicolor', 'calico', 'tuxedo', 'solid',
 ];
 
-const LOCAL_NAME_ROOTS = [
-  'Canela', 'Nube', 'Moka', 'Lila', 'Bruma', 'Taro', 'Sombra', 'Milo',
-  'Pelusa', 'Luna', 'Musgo', 'Miel', 'Avellana', 'Bambú', 'Niebla', 'Sol',
-  'Ámbar', 'Perla', 'Kira', 'Aura', 'Brisa', 'Estrella', 'Cielo', 'Gala',
-  'Siena', 'Rocío', 'Fresa', 'Olivo', 'Vainilla', 'Lucero', 'Cedro', 'Coral',
-];
-
 const LOCAL_CONTOURS: Array<CatVoiceDNA['contourShape']> = ['arch', 'rise', 'dipRise', 'gentle'];
 
 function hashString32(input: string): number {
@@ -84,7 +77,7 @@ export function generateLocalCatDNA(playerId: string): CatDNA {
   const palette = LOCAL_CAT_PALETTES[Math.floor(rng() * LOCAL_CAT_PALETTES.length)];
   const pattern = LOCAL_FUR_PATTERNS[Math.floor(rng() * LOCAL_FUR_PATTERNS.length)];
   const eyes = LOCAL_EYE_COLORS[Math.floor(rng() * LOCAL_EYE_COLORS.length)];
-  const name = LOCAL_NAME_ROOTS[Math.floor(rng() * LOCAL_NAME_ROOTS.length)];
+  const name = pickUniqueGenderedName('female', new Set(), seed);
   const patternSeed = Math.floor(rng() * 999999);
   const morphology = generateCatMorphology(patternSeed + seed);
   const signatureHash = seed.toString(16).padStart(8, '0') + patternSeed.toString(16).padStart(8, '0');
@@ -96,17 +89,17 @@ export function generateLocalCatDNA(playerId: string): CatDNA {
     pattern,
     patternSeed,
     proportions: {
-      scale: Number(lerpNum(0.92, 1.12, rng()).toFixed(3)),
-      build: Number(lerpNum(0.80, 0.99, rng()).toFixed(3)),
-      torsoLength: Number(lerpNum(1.00, 1.20, rng()).toFixed(3)),
-      legLength: Number(lerpNum(0.98, 1.20, rng()).toFixed(3)),
-      tailLength: Number(lerpNum(1.08, 1.44, rng()).toFixed(3)),
-      tailThickness: Number(lerpNum(0.76, 1.14, rng()).toFixed(3)),
-      neckLength: Number(lerpNum(1.22, 1.54, rng()).toFixed(3)),
-      headScale: Number(lerpNum(0.91, 1.08, rng()).toFixed(3)),
-      earScale: Number(lerpNum(1.02, 1.26, rng()).toFixed(3)),
-      earSpread: Number(lerpNum(0.90, 1.14, rng()).toFixed(3)),
-      muzzleWidth: Number(lerpNum(0.88, 1.10, rng()).toFixed(3)),
+      scale: Number(lerpNum(0.93, 1.11, rng()).toFixed(3)),
+      build: Number(lerpNum(0.78, 0.94, rng()).toFixed(3)),
+      torsoLength: Number(lerpNum(1.04, 1.24, rng()).toFixed(3)),
+      legLength: Number(lerpNum(1.02, 1.24, rng()).toFixed(3)),
+      tailLength: Number(lerpNum(1.12, 1.48, rng()).toFixed(3)),
+      tailThickness: Number(lerpNum(0.72, 1.06, rng()).toFixed(3)),
+      neckLength: Number(lerpNum(1.30, 1.62, rng()).toFixed(3)),
+      headScale: Number(lerpNum(0.90, 1.05, rng()).toFixed(3)),
+      earScale: Number(lerpNum(1.04, 1.28, rng()).toFixed(3)),
+      earSpread: Number(lerpNum(0.90, 1.12, rng()).toFixed(3)),
+      muzzleWidth: Number(lerpNum(0.86, 1.06, rng()).toFixed(3)),
     },
     morphology,
     colors: { ...palette, eyes },
@@ -509,8 +502,12 @@ export class MultiplayerClient {
     this.send({ type: 'player:meow', pos });
   }
 
-  public selectGender(gender: CatGender): void {
-    this.send({ type: 'player:select_gender', gender });
+  public selectGender(gender: CatGender, preserveName?: string): void {
+    this.send(
+      preserveName
+        ? { type: 'player:select_gender', gender, preserveName }
+        : { type: 'player:select_gender', gender },
+    );
   }
 
   public rename(name: string): void {

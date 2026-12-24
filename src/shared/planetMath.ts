@@ -1008,3 +1008,121 @@ export function getCelestialPositions(worldElapsedSec: number): CelestialPositio
 export function getSunDirection(worldElapsedSec: number): Vec3Tuple {
   return getCelestialPositions(worldElapsedSec).sunDir;
 }
+
+// ============================================================================
+// SECOND PLANET: "SOLIS" — 3× larger than Planeta Gatuno, closer to the Sun,
+// completes its orbit 2 months faster (2-month year, 0.5-month seasons!),
+// hotter climate, darker earth hills, dry yellowed grass patches & floating dust.
+// ============================================================================
+export const PLANET2_RADIUS = PLANET_RADIUS * 3; // 420 (exact 3× larger!)
+export const PLANET2_CENTER: Vec3Tuple = { x: 1800, y: 980, z: 1350 }; // Visible majestically from Planeta Gatuno's sky & safely clear of Moon orbit (1480)!
+export const PLANET2_GRAVITY_ACCEL = 19.5;
+export const PLANET2_SHIP_GRAVITY_MAX_ALT = 135;
+export const PLANET2_SUN_BASE_DIST = 1750; // Closer to the Sun than Planeta Gatuno (2600)!
+export const PLANET2_YEAR_SECONDS = SEASON_DURATION_SECONDS * 2; // 2 months total (2 months faster than 4-month Planeta Gatuno!)
+export const PLANET2_DAY_CYCLE_SECONDS = 420; // Slightly brisker warm day/night spin
+
+export function getPlanet2Elevation(nx: number, ny: number, nz: number): number {
+  const len = Math.hypot(nx, ny, nz) || 1;
+  const dx = nx / len;
+  const dy = ny / len;
+  const dz = nz / len;
+
+  const broad =
+    Math.sin(dx * 3.8 + dy * 2.1) * Math.cos(dz * 3.4 - dx * 1.9) * 14.5 +
+    Math.sin(dz * 7.2 - dy * 4.5) * Math.cos(dx * 6.4 + dz * 2.8) * 6.8 +
+    Math.cos(dx * 13.5 + dz * 11.2 - dy * 8.1) * 2.6;
+  const ridges =
+    Math.pow(Math.abs(Math.sin(dx * 2.9 - dz * 2.6) * Math.cos(dy * 3.1 + dx * 2.2)), 1.5) * 22.0;
+  return broad + ridges - 7.5;
+}
+
+export function getPlanet2SurfaceRadius(nx: number, ny: number, nz: number): number {
+  return PLANET2_RADIUS + getPlanet2Elevation(nx, ny, nz);
+}
+
+/**
+ * Deterministic mask [0..1] for dry yellowed grass patches on Solis.
+ * In patches where this exceeds ~0.50, floating dust fades to near-zero/none
+ * and movement loses its dusty float boost.
+ */
+export function getPlanet2DryGrassFactor(nx: number, ny: number, nz: number): number {
+  const len = Math.hypot(nx, ny, nz) || 1;
+  const dx = nx / len;
+  const dy = ny / len;
+  const dz = nz / len;
+  const w1 = Math.sin(dx * 5.2 + 0.7) * Math.cos(dz * 4.6 - 1.2);
+  const w2 = Math.sin(dy * 6.8 + dx * 3.4 - 0.5) * 0.55;
+  const w3 = Math.cos(dz * 9.8 - dy * 5.9 + dx * 4.1) * 0.35;
+  const raw = (w1 + w2 + w3) * 0.45 + 0.5;
+  return smoothstep(0.46, 0.78, raw);
+}
+
+export function getPlanet2TerrainNormal(nx: number, ny: number, nz: number): Vec3Tuple {
+  const n = normalizeTuple(nx, ny, nz);
+  const eps = 0.004;
+  const ref = Math.abs(n.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
+  const t1 = normalizeTuple(
+    ref.y * n.z - ref.z * n.y,
+    ref.z * n.x - ref.x * n.z,
+    ref.x * n.y - ref.y * n.x,
+  );
+  const t2 = normalizeTuple(
+    n.y * t1.z - n.z * t1.y,
+    n.z * t1.x - n.x * t1.z,
+    n.x * t1.y - n.y * t1.x,
+  );
+  const rP1 = getPlanet2SurfaceRadius(n.x + t1.x * eps, n.y + t1.y * eps, n.z + t1.z * eps);
+  const rM1 = getPlanet2SurfaceRadius(n.x - t1.x * eps, n.y - t1.y * eps, n.z - t1.z * eps);
+  const rP2 = getPlanet2SurfaceRadius(n.x + t2.x * eps, n.y + t2.y * eps, n.z + t2.z * eps);
+  const rM2 = getPlanet2SurfaceRadius(n.x - t2.x * eps, n.y - t2.y * eps, n.z - t2.z * eps);
+  const stepWorld = 2 * eps * PLANET2_RADIUS;
+  const d1 = (rP1 - rM1) / stepWorld;
+  const d2 = (rP2 - rM2) / stepWorld;
+  return normalizeTuple(
+    n.x - t1.x * d1 - t2.x * d2,
+    n.y - t1.y * d1 - t2.y * d2,
+    n.z - t1.z * d1 - t2.z * d2,
+  );
+}
+
+export function getPlanet2SurfaceTypeAt(nx: number, ny: number, nz: number): SurfaceType {
+  const nrm = getPlanet2TerrainNormal(nx, ny, nz);
+  const n = normalizeTuple(nx, ny, nz);
+  const slopeDot = nrm.x * n.x + nrm.y * n.y + nrm.z * n.z;
+  if (slopeDot < 0.89) return 'rock';
+  if (getPlanet2DryGrassFactor(nx, ny, nz) > 0.50) return 'grass';
+  return 'dirt';
+}
+
+export function getPlanet2CelestialPositions(worldElapsedSec: number): {
+  sunDir: Vec3Tuple;
+  sunPosLocal: Vec3Tuple;
+  sunDistance: number;
+  moonDir: Vec3Tuple;
+  orbitAngle: number;
+  spinAngle: number;
+} {
+  const totalSec = Math.max(0, worldElapsedSec) + INITIAL_SEASON_OFFSET_SEC;
+  // Completes full orbit in 2 months (2 months faster than Planeta Gatuno!)
+  const orbitAngle = ((totalSec % PLANET2_YEAR_SECONDS) / PLANET2_YEAR_SECONDS) * Math.PI * 2;
+  const sunDistance = PLANET2_SUN_BASE_DIST * (1 - 0.08 * Math.cos(orbitAngle));
+  const helioSunX = -Math.cos(orbitAngle);
+  const helioSunZ = -Math.sin(orbitAngle);
+
+  const spinAngle = ((worldElapsedSec + INITIAL_TIME_OFFSET_SEC) / PLANET2_DAY_CYCLE_SECONDS) * Math.PI * 2;
+  const cosS = Math.cos(spinAngle);
+  const sinS = Math.sin(spinAngle);
+  const tiltAngle = 0.22 + 0.06 * Math.sin(orbitAngle);
+  const rx = helioSunX * cosS + helioSunZ * sinS;
+  const rz = -helioSunX * sinS + helioSunZ * cosS;
+  const sunDir = normalizeTuple(rx, rz * Math.cos(tiltAngle), rz * Math.sin(tiltAngle));
+  const sunPosLocal: Vec3Tuple = {
+    x: sunDir.x * sunDistance,
+    y: sunDir.y * sunDistance,
+    z: sunDir.z * sunDistance,
+  };
+  const moonDir = normalizeTuple(-sunDir.x, -sunDir.y + 0.14, -sunDir.z);
+  return { sunDir, sunPosLocal, sunDistance, moonDir, orbitAngle, spinAngle };
+}
+

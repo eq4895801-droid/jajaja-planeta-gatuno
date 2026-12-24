@@ -1571,10 +1571,10 @@ export function createShipMetalTextureSet(maxAnisotropy: number): PlaygroundPBRS
 }
 
 /**
- * Ribbed dark non-slip deck flooring texture for open-top hover ships.
+ * Detailed brushed metallic non-slip aerospace deck flooring texture (panels, raised ribs, diamond treads & rivets).
  */
 export function createShipDeckTextureSet(maxAnisotropy: number): PlaygroundPBRSet {
-  const size = 256;
+  const size = 512;
   const cMap = document.createElement('canvas');
   cMap.width = cMap.height = size;
   const ctx = cMap.getContext('2d')!;
@@ -1587,26 +1587,104 @@ export function createShipDeckTextureSet(maxAnisotropy: number): PlaygroundPBRSe
   cRough.width = cRough.height = size;
   const rCtx = cRough.getContext('2d')!;
 
-  ctx.fillStyle = '#2d1c28';
+  // Rich dark plum-slate metallic floor base
+  ctx.fillStyle = '#331f2e';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#505050';
+  bCtx.fillStyle = '#585858';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#b4b4b4';
+  rCtx.fillStyle = '#b8b8b8';
   rCtx.fillRect(0, 0, size, size);
 
-  for (let y = 0; y < size; y += 16) {
-    ctx.fillStyle = '#3f2838';
-    ctx.fillRect(0, y + 3, size, 8);
-    ctx.fillStyle = '#1c1018';
-    ctx.fillRect(0, y + 11, size, 5);
-    bCtx.fillStyle = '#bcbcbc';
-    bCtx.fillRect(0, y + 3, size, 8);
-    rCtx.fillStyle = '#7c7c7c';
-    rCtx.fillRect(0, y + 3, size, 8);
+  // Subtle horizontal brushed metallic grain
+  for (let i = 0; i < 650; i++) {
+    const y = Math.random() * size;
+    const x = Math.random() * size;
+    const w = 24 + Math.random() * 90;
+    const lum = Math.random() > 0.5 ? 'rgba(255, 215, 232, 0.05)' : 'rgba(10, 4, 9, 0.08)';
+    ctx.fillStyle = lum;
+    ctx.fillRect(x, y, w, 1.5);
+    rCtx.fillStyle = Math.random() > 0.5 ? 'rgba(210,210,210,0.08)' : 'rgba(130,130,130,0.08)';
+    rCtx.fillRect(x, y, w, 2);
   }
-  ctx.strokeStyle = 'rgba(220, 175, 195, 0.16)';
+
+  // Sculpted ribbed tread slats + alternating raised diamond grip bars
+  for (let y = 0; y < size; y += 32) {
+    ctx.fillStyle = '#472d40';
+    ctx.fillRect(4, y + 5, size - 8, 16);
+    ctx.fillStyle = '#20111c';
+    ctx.fillRect(4, y + 21, size - 8, 8);
+    ctx.fillStyle = 'rgba(244, 194, 218, 0.14)';
+    ctx.fillRect(4, y + 5, size - 8, 2);
+
+    bCtx.fillStyle = '#bdbdbd';
+    bCtx.fillRect(4, y + 5, size - 8, 16);
+    bCtx.fillStyle = '#282828';
+    bCtx.fillRect(4, y + 21, size - 8, 8);
+
+    rCtx.fillStyle = '#707070';
+    rCtx.fillRect(4, y + 5, size - 8, 16);
+    rCtx.fillStyle = '#d4d4d4';
+    rCtx.fillRect(4, y + 21, size - 8, 8);
+
+    // Subtle diagonal grip ticks across raised slats
+    ctx.strokeStyle = 'rgba(235, 190, 212, 0.18)';
+    ctx.lineWidth = 2;
+    bCtx.strokeStyle = '#efefef';
+    bCtx.lineWidth = 2.5;
+    for (let x = 16; x < size - 16; x += 32) {
+      const flip = ((y / 32 + x / 32) % 2) === 0 ? 1 : -1;
+      ctx.beginPath();
+      ctx.moveTo(x - 6, y + 13 - flip * 4);
+      ctx.lineTo(x + 6, y + 13 + flip * 4);
+      ctx.stroke();
+
+      bCtx.beginPath();
+      bCtx.moveTo(x - 6, y + 13 - flip * 4);
+      bCtx.lineTo(x + 6, y + 13 + flip * 4);
+      bCtx.stroke();
+    }
+  }
+
+  // Aerospace panel seam borders + corner rivets
+  ctx.strokeStyle = '#1b0d17';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, size - 6, size - 6);
+  ctx.strokeStyle = 'rgba(240, 190, 214, 0.25)';
   ctx.lineWidth = 2;
-  ctx.strokeRect(2, 2, size - 4, size - 4);
+  ctx.strokeRect(8, 8, size - 16, size - 16);
+
+  // Center vertical aisle seam
+  ctx.fillStyle = '#1b0d17';
+  ctx.fillRect(size / 2 - 3, 0, 6, size);
+  ctx.fillStyle = 'rgba(240, 190, 214, 0.22)';
+  ctx.fillRect(size / 2 + 4, 0, 2, size);
+  bCtx.fillStyle = '#222222';
+  bCtx.fillRect(size / 2 - 3, 0, 6, size);
+
+  // Corner & mid-panel metallic rivets
+  const rivets = [
+    [22, 22], [size - 22, 22], [22, size - 22], [size - 22, size - 22],
+    [size / 2 - 20, 22], [size / 2 + 20, 22], [size / 2 - 20, size - 22], [size / 2 + 20, size - 22],
+    [22, size / 2], [size - 22, size / 2],
+  ];
+  for (const [rx, ry] of rivets) {
+    ctx.fillStyle = '#735068';
+    ctx.beginPath();
+    ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 228, 240, 0.45)';
+    ctx.beginPath();
+    ctx.arc(rx - 1.5, ry - 1.5, 2, 0, Math.PI * 2);
+    ctx.fill();
+    bCtx.fillStyle = '#f2f2f2';
+    bCtx.beginPath();
+    bCtx.arc(rx, ry, 5, 0, Math.PI * 2);
+    bCtx.fill();
+    rCtx.fillStyle = '#484848';
+    rCtx.beginPath();
+    rCtx.arc(rx, ry, 5, 0, Math.PI * 2);
+    rCtx.fill();
+  }
 
   const map = new THREE.CanvasTexture(cMap);
   const bumpMap = new THREE.CanvasTexture(cBump);
@@ -1616,5 +1694,134 @@ export function createShipDeckTextureSet(maxAnisotropy: number): PlaygroundPBRSe
   configureRepeat(roughnessMap, 2, 3, maxAnisotropy, false);
   return { map, bumpMap, roughnessMap };
 }
+
+/**
+ * Luxury diamond-quilted stitched upholstery PBR texture for hover-ship seats (neutral albedo so ship seat colors tint cleanly).
+ */
+export function createShipSeatTextureSet(maxAnisotropy: number): PlaygroundPBRSet {
+  const size = 256;
+  const step = 64;
+
+  const cMap = document.createElement('canvas');
+  cMap.width = cMap.height = size;
+  const ctx = cMap.getContext('2d')!;
+
+  const cBump = document.createElement('canvas');
+  cBump.width = cBump.height = size;
+  const bCtx = cBump.getContext('2d')!;
+
+  const cRough = document.createElement('canvas');
+  cRough.width = cRough.height = size;
+  const rCtx = cRough.getContext('2d')!;
+
+  // Neutral-bright leather/velvet base so each ship's unique seatColor multiplies crisply
+  ctx.fillStyle = '#d4d4d4';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#a0a0a0';
+  bCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#9c9c9c';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Soft leather micro-grain pores
+  for (let i = 0; i < 1600; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const a = 0.03 + Math.random() * 0.05;
+    ctx.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(30,30,30,${a})`;
+    ctx.fillRect(x, y, 2, 2);
+    rCtx.fillStyle = Math.random() > 0.5 ? 'rgba(200,200,200,0.08)' : 'rgba(110,110,110,0.08)';
+    rCtx.fillRect(x, y, 2, 2);
+  }
+
+  // Soft puffed cushion dome highlights inside each diamond cell
+  for (let gy = -step; gy <= size + step; gy += step) {
+    for (let gx = -step; gx <= size + step; gx += step) {
+      const cx = gx + step * 0.5;
+      const cy = gy + step * 0.5;
+      const gMap = ctx.createRadialGradient(cx, cy, 4, cx, cy, step * 0.48);
+      gMap.addColorStop(0, 'rgba(255,255,255,0.28)');
+      gMap.addColorStop(0.7, 'rgba(255,255,255,0.03)');
+      gMap.addColorStop(1, 'rgba(0,0,0,0.16)');
+      ctx.fillStyle = gMap;
+      ctx.fillRect(cx - step * 0.5, cy - step * 0.5, step, step);
+
+      const gBump = bCtx.createRadialGradient(cx, cy, 4, cx, cy, step * 0.48);
+      gBump.addColorStop(0, '#f2f2f2');
+      gBump.addColorStop(0.75, '#b8b8b8');
+      gBump.addColorStop(1, '#383838');
+      bCtx.fillStyle = gBump;
+      bCtx.fillRect(cx - step * 0.5, cy - step * 0.5, step, step);
+
+      const gRough = rCtx.createRadialGradient(cx, cy, 4, cx, cy, step * 0.48);
+      gRough.addColorStop(0, '#787878');
+      gRough.addColorStop(1, '#c8c8c8');
+      rCtx.fillStyle = gRough;
+      rCtx.fillRect(cx - step * 0.5, cy - step * 0.5, step, step);
+    }
+  }
+
+  // Deep diamond seam grooves + crisp stitching
+  const drawDiagonalSeam = (x0: number, y0: number, x1: number, y1: number) => {
+    ctx.strokeStyle = 'rgba(25, 18, 22, 0.52)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    // Subtle thread stitches
+    ctx.strokeStyle = 'rgba(255, 240, 248, 0.46)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    bCtx.strokeStyle = '#181818';
+    bCtx.lineWidth = 5;
+    bCtx.beginPath();
+    bCtx.moveTo(x0, y0);
+    bCtx.lineTo(x1, y1);
+    bCtx.stroke();
+
+    rCtx.strokeStyle = '#dcdcdc';
+    rCtx.lineWidth = 5;
+    rCtx.beginPath();
+    rCtx.moveTo(x0, y0);
+    rCtx.lineTo(x1, y1);
+    rCtx.stroke();
+  };
+
+  for (let i = -size; i <= size * 2; i += step) {
+    drawDiagonalSeam(i, 0, i + size, size);
+    drawDiagonalSeam(i, size, i + size, 0);
+  }
+
+  // Subtle button tufts at diamond intersections
+  for (let y = 0; y <= size; y += step) {
+    for (let x = 0; x <= size; x += step) {
+      ctx.fillStyle = 'rgba(20, 14, 18, 0.65)';
+      ctx.beginPath();
+      ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      bCtx.fillStyle = '#0c0c0c';
+      bCtx.beginPath();
+      bCtx.arc(x, y, 4.8, 0, Math.PI * 2);
+      bCtx.fill();
+    }
+  }
+
+  const map = new THREE.CanvasTexture(cMap);
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  const roughnessMap = new THREE.CanvasTexture(cRough);
+  configureRepeat(map, 1.5, 1.5, maxAnisotropy, true);
+  configureRepeat(bumpMap, 1.5, 1.5, maxAnisotropy, false);
+  configureRepeat(roughnessMap, 1.5, 1.5, maxAnisotropy, false);
+  return { map, bumpMap, roughnessMap };
+}
+
 
 

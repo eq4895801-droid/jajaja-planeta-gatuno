@@ -27,6 +27,10 @@ import {
   MOON_GRAVITY_ACCEL,
   MOON_GRAVITY_RANGE,
   MOON_RADIUS,
+  PLANET2_CENTER,
+  PLANET2_GRAVITY_ACCEL,
+  PLANET2_RADIUS,
+  PLANET2_SHIP_GRAVITY_MAX_ALT,
   PLANET_RADIUS,
   SHIP_DECK_Y,
   SHIP_GRAVITY_ACCEL,
@@ -38,6 +42,12 @@ import {
   formatCatAgeSpanish,
   generatePlanetProps,
   getCatLifeStageLabel,
+  getPlanet2CelestialPositions,
+  getPlanet2DryGrassFactor,
+  getPlanet2Elevation,
+  getPlanet2SurfaceRadius,
+  getPlanet2SurfaceTypeAt,
+  getPlanet2TerrainNormal,
   getPlanetElevation,
   getPlanetSurfaceRadius,
   getPlanetTerrainNormal,
@@ -57,10 +67,12 @@ import {
   createRopeTextureSet,
   createShipDeckTextureSet,
   createShipMetalTextureSet,
+  createShipSeatTextureSet,
   createWoodTexture,
   createYarnTexture,
   type PlaygroundPBRSet,
 } from './textures';
+import { pickUniqueGenderedName } from '../shared/catMorphology';
 import {
   buildDualSlideTowerModel,
   buildSeesawModel,
@@ -135,7 +147,24 @@ export interface PlaygroundUIState {
     id: number;
     closestPassengerSeat: number | null;
     driverAvailable: boolean;
+    availableSeats: Array<{
+      seatIdx: number;
+      isDriver: boolean;
+      isClosest: boolean;
+      label: string;
+    }>;
   } | null;
+}
+
+export interface ShipSeatScreenPrompt {
+  shipId: number;
+  seatIdx: number;
+  isDriver: boolean;
+  isClosest: boolean;
+  label: string;
+  screenX: number;
+  screenY: number;
+  onScreen: boolean;
 }
 
 export interface HudSnapshot {
@@ -154,6 +183,7 @@ export interface HudSnapshot {
   faintSecondsLeft: number;
   soundEnabled: boolean;
   surface: SurfaceType;
+  currentPlanet: 'main' | 'ember';
   ageText: string;
   lifeStageLabel: string;
   growthScale: number;
@@ -433,6 +463,7 @@ export class PlanetGameEngine {
   private readonly shipEntities = new Map<number, ShipEntity>();
   private shipMetalPbr: PlaygroundPBRSet | null = null;
   private shipDeckPbr: PlaygroundPBRSet | null = null;
+  private shipSeatPbr: PlaygroundPBRSet | null = null;
   private readonly yarnEntities = new Map<number, YarnEntity>();
   private readonly remotePlayers = new Map<string, RemotePlayerEntity>();
 
@@ -444,6 +475,16 @@ export class PlanetGameEngine {
   private lastTerrainYellow = -1;
   private lastTerrainYear = -1;
   private lastTerrainRain = -1;
+  // Second giant planet "Solis" (3× radius, warmer climate, closer to Sun, 2-month orbit)
+  private readonly planet2Center = new THREE.Vector3(PLANET2_CENTER.x, PLANET2_CENTER.y, PLANET2_CENTER.z);
+  private activePlanet: 'main' | 'ember' = 'main';
+  private planet2Group: THREE.Group | null = null;
+  private planet2CloudMat: THREE.ShaderMaterial | null = null;
+  private planet2AtmoInnerMat: THREE.ShaderMaterial | null = null;
+  private planet2AtmoOuterMat: THREE.ShaderMaterial | null = null;
+  private solisDustPoints: THREE.Points | null = null;
+  private solisDustMat: THREE.ShaderMaterial | null = null;
+  private solisDustOffsets: Float32Array | null = null;
   private canopyInst: THREE.InstancedMesh | null = null;
   private canopyLobeData: CanopyLobeBaseData[] = [];
   private lastTreeBare = -1;
@@ -497,6 +538,8 @@ export class PlanetGameEngine {
   // Playground riding, sliding & contextual proximity state
   private activeSeesawRide: { id: number; side: 'A' | 'B'; seatIdx: number } | null = null;
   private activeSwingRide: { id: number; level: 0 | 1 | 2; seatIdx: number } | null = null;
+  private swingPumpHeld = false;
+  private lastLocalSwingPumpMs = 0;
   private activeSlideRide: { towerId: number; slideIdx: 0 | 1; distAlong: number; speed: number } | null = null;
   private nearbySeesaw: { id: number; side: 'A' | 'B' } | null = null;
   private nearbySwing: { id: number; availableLevels: Array<0 | 1 | 2> } | null = null;
@@ -509,7 +552,15 @@ export class PlanetGameEngine {
     id: number;
     closestPassengerSeat: number | null;
     driverAvailable: boolean;
+    availableSeats: Array<{
+      seatIdx: number;
+      isDriver: boolean;
+      isClosest: boolean;
+      label: string;
+    }>;
   } | null = null;
+  private lastNearbyShipSig = '';
+  private readonly onShipSeatPrompts?: (prompts: ShipSeatScreenPrompt[]) => void;
   private standingOnShipId: number | null = null;
   private shipThrustUp = false;
   private shipThrustDown = false;
@@ -603,10 +654,12 @@ export class PlanetGameEngine {
     container: HTMLElement,
     onHudUpdate: (snapshot: HudSnapshot) => void,
     onToast: (msg: string) => void,
+    onShipSeatPrompts?: (prompts: ShipSeatScreenPrompt[]) => void,
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.onToast = onToast;
+    this.onShipSeatPrompts = onShipSeatPrompts;
 
     this.isSoftwareGl = detectSoftwareWebGL();
     this.renderer = new THREE.WebGLRenderer({
@@ -615,8 +668,8 @@ export class PlanetGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2.0));
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -626,18 +679,17 @@ export class PlanetGameEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xcadbe9);
-    this.scene.fog = new THREE.FogExp2(0xcadbe9, 0.0044);
+    this.scene.fog = new THREE.FogExp2(0xcadbe9, 0.0032);
 
-    // Subtle procedural studio environment for natural reflections on eyes, pond & metal
-    // Keep environmentIntensity balanced (0.32) so shadows stay rich & clearly visible without turning black
+    // Richer procedural studio environment for crisp reflections on ships, water, playground & eyes
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.32;
+    this.scene.environmentIntensity = 0.46;
     pmrem.dispose();
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.15, 6500);
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.15, 9000);
 
     this.contactShadowTex = createContactShadowTexture();
 
@@ -645,8 +697,9 @@ export class PlanetGameEngine {
     this.sky = new RealisticSkyAndClouds(this.isSoftwareGl);
     this.scene.add(this.sky.group);
 
-    // Build the entire spherical planet, props & seasonal weather particles
+    // Build the entire spherical planet, second giant planet Solis, props & seasonal weather particles
     this.buildPlanetTerrain();
+    this.buildSecondPlanetSolis();
     this.buildPlanetProps();
     this.buildSeasonalWeatherEffects();
 
@@ -781,12 +834,14 @@ export class PlanetGameEngine {
     if (this.playerPos.lengthSq() < 1) {
       this.playerPos.set(0, getPlanetSurfaceRadius(0, 1, 0), 0);
     }
-    this.playerUp.copy(this.playerPos).normalize();
-    const minSurf = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
-    if (this.playerPos.length() < minSurf) {
-      this.playerPos.copy(this.playerUp).multiplyScalar(minSurf);
+    this.activePlanet = this.detectActivePlanet(this.playerPos);
+    const spawnCenter = this.getActiveCenter(this._v1);
+    this.playerUp.copy(this.playerPos).sub(spawnCenter).normalize();
+    const minSurf = this.getActiveSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+    if (this.playerPos.distanceTo(spawnCenter) < minSurf) {
+      this.playerPos.copy(spawnCenter).addScaledVector(this.playerUp, minSurf);
     }
-    this.prevRadialForClimb = this.playerPos.length();
+    this.prevRadialForClimb = this.playerPos.distanceTo(spawnCenter);
 
     const savedQ = new THREE.Quaternion(
       rec.quaternion.x,
@@ -918,16 +973,384 @@ export class PlanetGameEngine {
     const mat = new THREE.MeshStandardMaterial({
       map: texSet.albedoMap,
       normalMap: texSet.normalMap,
-      normalScale: new THREE.Vector2(1.05, 1.05),
+      normalScale: new THREE.Vector2(1.28, 1.28),
       roughnessMap: texSet.roughnessMap,
-      roughness: 0.94,
-      metalness: 0.02,
+      roughness: 0.88,
+      metalness: 0.03,
       vertexColors: true,
     });
 
     const planetMesh = new THREE.Mesh(geo, mat);
     planetMesh.receiveShadow = true;
     this.scene.add(planetMesh);
+  }
+
+  // --- Dual-Planet Helpers (Planeta Gatuno <-> Solis) ---
+  private detectActivePlanet(worldPos: THREE.Vector3): 'main' | 'ember' {
+    const mainAlt = worldPos.length() - PLANET_RADIUS;
+    const p2Alt = worldPos.distanceTo(this.planet2Center) - PLANET2_RADIUS;
+    return p2Alt < mainAlt && p2Alt < 420 ? 'ember' : 'main';
+  }
+
+  private getActiveCenter(out: THREE.Vector3): THREE.Vector3 {
+    return this.activePlanet === 'ember' ? out.copy(this.planet2Center) : out.set(0, 0, 0);
+  }
+
+  private getActiveSurfaceRadius(nx: number, ny: number, nz: number): number {
+    return this.activePlanet === 'ember'
+      ? getPlanet2SurfaceRadius(nx, ny, nz)
+      : getPlanetSurfaceRadius(nx, ny, nz);
+  }
+
+  private getActiveTerrainNormal(nx: number, ny: number, nz: number): Vec3Tuple {
+    return this.activePlanet === 'ember'
+      ? getPlanet2TerrainNormal(nx, ny, nz)
+      : getPlanetTerrainNormal(nx, ny, nz);
+  }
+
+  private buildSecondPlanetSolis(): void {
+    const group = new THREE.Group();
+    group.position.copy(this.planet2Center);
+    this.planet2Group = group;
+
+    // 1. 3× Larger Darker-Earth Rolling-Hill Sphere with Dry Yellowed Grass Patches
+    const texSet = createRealisticTerrainTextures(this.maxAnisotropy);
+    texSet.albedoMap.repeat.set(16, 12);
+    texSet.normalMap.repeat.set(16, 12);
+    texSet.roughnessMap.repeat.set(16, 12);
+
+    const geo = new THREE.SphereGeometry(PLANET2_RADIUS, 128, 96);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+
+    const colDarkEarth = new THREE.Color('#5a3d2a');   // Rich darker warm soil
+    const colDeepLoam = new THREE.Color('#3f2a1d');    // Deep roasted earth
+    const colOchreHill = new THREE.Color('#785234');   // Sun-baked ochre hilltops
+    const colDryGrass = new THREE.Color('#c2a54f');    // Dry yellowed straw-grass patches
+    const colDryGrassAlt = new THREE.Color('#a68b3e'); // Muted olive-yellow dry patch
+    const colBasalt = new THREE.Color('#4d443c');      // Dark warm slope rock
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const len = Math.hypot(vx, vy, vz) || 1;
+      const nx = vx / len;
+      const ny = vy / len;
+      const nz = vz / len;
+
+      const elev = getPlanet2Elevation(nx, ny, nz);
+      const r = PLANET2_RADIUS + elev;
+      pos.setXYZ(i, nx * r, ny * r, nz * r);
+
+      const nrm = getPlanet2TerrainNormal(nx, ny, nz);
+      const slopeDot = nrm.x * nx + nrm.y * ny + nrm.z * nz;
+      const dryGrass = getPlanet2DryGrassFactor(nx, ny, nz);
+
+      const soilVar = 0.5 + 0.5 * Math.sin(nx * 14.0 + ny * 11.0) * Math.cos(nz * 13.0 - nx * 7.0);
+      tmpCol.copy(colDarkEarth).lerp(colDeepLoam, soilVar * 0.52);
+      if (elev > 4.0) {
+        tmpCol.lerp(colOchreHill, Math.min(0.65, (elev - 4.0) / 18.0));
+      }
+      if (dryGrass > 0.08 && slopeDot > 0.88) {
+        const gVar = 0.5 + 0.5 * Math.sin(nx * 27.0 - nz * 21.0);
+        const targetGrass = tmpCol.clone().copy(colDryGrass).lerp(colDryGrassAlt, gVar * 0.5);
+        tmpCol.lerp(targetGrass, dryGrass * 0.88);
+      }
+      if (slopeDot < 0.90) {
+        tmpCol.lerp(colBasalt, Math.min(0.82, (0.92 - slopeDot) * 8.0));
+      }
+
+      colors[i * 3] = tmpCol.r;
+      colors[i * 3 + 1] = tmpCol.g;
+      colors[i * 3 + 2] = tmpCol.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: texSet.albedoMap,
+      normalMap: texSet.normalMap,
+      normalScale: new THREE.Vector2(1.45, 1.45),
+      roughnessMap: texSet.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.02,
+      vertexColors: true,
+    });
+    const p2Mesh = new THREE.Mesh(geo, mat);
+    p2Mesh.receiveShadow = true;
+    group.add(p2Mesh);
+
+    // 2. Soft Warm Yellowish Drifting Cloud Deck around Solis
+    this.planet2CloudMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.8, 0.3).normalize() },
+        uOpacity: { value: 0.55 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vNormalDir;
+        void main() {
+          vNormalDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform float uOpacity;
+        varying vec3 vNormalDir;
+        float h31(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+        float n3(vec3 x) {
+          vec3 i = floor(x);
+          vec3 f = fract(x);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(h31(i), h31(i+vec3(1,0,0)), f.x), mix(h31(i+vec3(0,1,0)), h31(i+vec3(1,1,0)), f.x), f.y),
+            mix(mix(h31(i+vec3(0,0,1)), h31(i+vec3(1,0,1)), f.x), mix(h31(i+vec3(0,1,1)), h31(i+vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }
+        float fbm(vec3 p) {
+          float v = 0.0; float a = 0.55;
+          for (int i = 0; i < 3; i++) { v += a * n3(p); p = p * 2.1 + vec3(7.3, 5.1, 11.2); a *= 0.48; }
+          return v;
+        }
+        void main() {
+          vec3 d = normalize(vNormalDir);
+          vec3 drift = vec3(uTime * 0.015, uTime * 0.003, uTime * 0.009);
+          float raw = fbm(d * 3.8 + drift);
+          float a = smoothstep(0.46, 0.78, raw) * uOpacity;
+          if (a < 0.015) discard;
+          float lit = smoothstep(-0.22, 0.45, dot(d, normalize(uSunDir)));
+          vec3 col = mix(vec3(0.40, 0.31, 0.22), vec3(0.98, 0.89, 0.62), lit);
+          gl_FragColor = vec4(col, a);
+        }
+      `,
+    });
+    const p2CloudMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(PLANET2_RADIUS + 108, 48, 32),
+      this.planet2CloudMat,
+    );
+    group.add(p2CloudMesh);
+
+    // 3. Warm Golden-Amber Atmospheric Envelope (always visible from Planeta Gatuno & outer space!)
+    this.planet2AtmoInnerMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uSunDir: { value: new THREE.Vector3(0.5, 0.8, 0.3).normalize() },
+        uOpacity: { value: 1.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vLocalDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform float uOpacity;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+        void main() {
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - clamp(dot(normalize(vLocalDir), viewDir), 0.0, 1.0), 2.3);
+          float sunDot = dot(normalize(vLocalDir), normalize(uSunDir));
+          float daySide = smoothstep(-0.22, 0.36, sunDot);
+          vec3 col = mix(vec3(0.32, 0.22, 0.20), vec3(1.0, 0.78, 0.42), daySide);
+          float alpha = (fresnel * 0.82 + 0.05) * mix(0.28, 0.88, daySide) * uOpacity;
+          if (alpha < 0.005) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const p2AtmoInner = new THREE.Mesh(
+      new THREE.SphereGeometry(PLANET2_RADIUS + 40, 64, 48),
+      this.planet2AtmoInnerMat,
+    );
+    group.add(p2AtmoInner);
+
+    this.planet2AtmoOuterMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uSunDir: { value: new THREE.Vector3(0.5, 0.8, 0.3).normalize() },
+        uCenter: { value: this.planet2Center.clone() },
+        uPlanetRadius: { value: PLANET2_RADIUS - 1 },
+        uOuterRadius: { value: PLANET2_RADIUS + 140 },
+        uOpacity: { value: 1.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform vec3 uCenter;
+        uniform float uPlanetRadius;
+        uniform float uOuterRadius;
+        uniform float uOpacity;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 rayDir = normalize(vWorldPos - cameraPosition);
+          float tClosest = dot(uCenter - cameraPosition, rayDir);
+          if (tClosest <= 0.0) discard;
+          vec3 closestPt = cameraPosition + rayDir * tClosest;
+          float distFromCenter = length(closestPt - uCenter);
+          float h = clamp((distFromCenter - uPlanetRadius) / max(1.0, uOuterRadius - uPlanetRadius), 0.0, 1.0);
+          float rimFade = pow(1.0 - h, 2.7);
+          float sunDot = dot(normalize(closestPt - uCenter), normalize(uSunDir));
+          float daySide = smoothstep(-0.24, 0.36, sunDot);
+          vec3 col = mix(vec3(0.30, 0.20, 0.18), vec3(1.0, 0.76, 0.40), daySide);
+          float alpha = rimFade * mix(0.28, 0.90, daySide) * uOpacity;
+          if (alpha < 0.005) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const p2AtmoOuter = new THREE.Mesh(
+      new THREE.SphereGeometry(PLANET2_RADIUS + 140, 64, 48),
+      this.planet2AtmoOuterMat,
+    );
+    group.add(p2AtmoOuter);
+
+    this.scene.add(group);
+
+    // 4. Localized Realistic Drifting Dust Particles over dark-earth zones on Solis
+    const dustCount = 420;
+    const dustPositions = new Float32Array(dustCount * 3);
+    const dustOffsets = new Float32Array(dustCount * 3);
+    const dustSizes = new Float32Array(dustCount);
+    for (let i = 0; i < dustCount; i++) {
+      dustOffsets[i * 3] = (Math.random() - 0.5) * 44;
+      dustOffsets[i * 3 + 1] = Math.random() * 6.5;
+      dustOffsets[i * 3 + 2] = (Math.random() - 0.5) * 44;
+      dustSizes[i] = 1.6 + Math.random() * 2.8;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+    dustGeo.setAttribute('aSize', new THREE.BufferAttribute(dustSizes, 1));
+    this.solisDustMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uOpacity: { value: 0 },
+        uPixelRatio: { value: this.isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, 2.0) },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aSize;
+        uniform float uPixelRatio;
+        void main() {
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * uPixelRatio * (52.0 / max(4.0, -mvPos.z)), 1.0, 9.0);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          if (d > 0.5) discard;
+          float soft = pow(max(0.0, 1.0 - d * 2.0), 1.8);
+          gl_FragColor = vec4(0.84, 0.70, 0.48, soft * uOpacity);
+        }
+      `,
+    });
+    this.solisDustOffsets = dustOffsets;
+    this.solisDustPoints = new THREE.Points(dustGeo, this.solisDustMat);
+    this.solisDustPoints.frustumCulled = false;
+    this.solisDustPoints.visible = false;
+    this.scene.add(this.solisDustPoints);
+  }
+
+  private updateSecondPlanetVisuals(worldElapsedSec: number, delta: number): void {
+    const p2Cel = getPlanet2CelestialPositions(worldElapsedSec);
+    if (this.planet2CloudMat) {
+      this.planet2CloudMat.uniforms.uTime.value = worldElapsedSec;
+      this.planet2CloudMat.uniforms.uSunDir.value.set(p2Cel.sunDir.x, p2Cel.sunDir.y, p2Cel.sunDir.z).normalize();
+      const altP2 = Math.max(0, this.playerPos.distanceTo(this.planet2Center) - PLANET2_RADIUS);
+      // Fade orbital shell only right inside the inner atmosphere so sky dome clouds take over cleanly
+      this.planet2CloudMat.uniforms.uOpacity.value =
+        this.activePlanet === 'ember' ? THREE.MathUtils.smoothstep(altP2, 72, 130) * 0.58 : 0.55;
+    }
+    if (this.planet2AtmoInnerMat && this.planet2AtmoOuterMat) {
+      const altP2 = Math.max(0, this.playerPos.distanceTo(this.planet2Center) - PLANET2_RADIUS);
+      const fade = this.activePlanet === 'ember' ? THREE.MathUtils.smoothstep(altP2, 70, 135) : 1.0;
+      this.planet2AtmoInnerMat.uniforms.uSunDir.value.set(p2Cel.sunDir.x, p2Cel.sunDir.y, p2Cel.sunDir.z).normalize();
+      this.planet2AtmoOuterMat.uniforms.uSunDir.value.set(p2Cel.sunDir.x, p2Cel.sunDir.y, p2Cel.sunDir.z).normalize();
+      this.planet2AtmoInnerMat.uniforms.uOpacity.value = fade;
+      this.planet2AtmoOuterMat.uniforms.uOpacity.value = fade;
+    }
+
+    // Floating warm earth dust particles ONLY on Solis & fading to near-zero over dry yellowed grass patches!
+    if (this.solisDustPoints && this.solisDustMat && this.solisDustOffsets) {
+      if (this.activePlanet !== 'ember') {
+        this.solisDustPoints.visible = false;
+        return;
+      }
+      const dryGrass = getPlanet2DryGrassFactor(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+      const dustStrength = Math.max(0, 1.0 - THREE.MathUtils.smoothstep(dryGrass, 0.34, 0.62));
+      const alt = Math.max(0, this.playerPos.distanceTo(this.planet2Center) - getPlanet2SurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z));
+      const altFade = 1.0 - THREE.MathUtils.smoothstep(alt, 18, 42);
+      const targetOp = dustStrength * altFade * 0.52;
+      this.solisDustMat.uniforms.uOpacity.value = THREE.MathUtils.damp(
+        this.solisDustMat.uniforms.uOpacity.value,
+        targetOp,
+        3.5,
+        delta,
+      );
+      this.solisDustPoints.visible = this.solisDustMat.uniforms.uOpacity.value > 0.015;
+      if (this.solisDustPoints.visible) {
+        const right = this._right.crossVectors(this.playerUp, this.playerForward).normalize();
+        const posAttr = this.solisDustPoints.geometry.attributes.position as THREE.BufferAttribute;
+        const off = this.solisDustOffsets;
+        const t = worldElapsedSec;
+        for (let i = 0; i < posAttr.count; i++) {
+          let ox = off[i * 3] + delta * (1.2 + (i % 5) * 0.35);
+          let oy = off[i * 3 + 1] + Math.sin(t * 0.9 + i) * delta * 0.28;
+          let oz = off[i * 3 + 2] + delta * (0.45 + (i % 3) * 0.2);
+          if (ox > 22) ox -= 44;
+          if (oz > 22) oz -= 44;
+          if (oy > 6.5) oy -= 6.0;
+          if (oy < 0.2) oy += 6.0;
+          off[i * 3] = ox;
+          off[i * 3 + 1] = oy;
+          off[i * 3 + 2] = oz;
+          posAttr.setXYZ(
+            i,
+            this.playerPos.x + right.x * ox + this.playerForward.x * oz + this.playerUp.x * oy,
+            this.playerPos.y + right.y * ox + this.playerForward.y * oz + this.playerUp.y * oy,
+            this.playerPos.z + right.z * ox + this.playerForward.z * oz + this.playerUp.z * oy,
+          );
+        }
+        posAttr.needsUpdate = true;
+      }
+    }
   }
 
   private buildPlanetProps(): void {
@@ -1356,13 +1779,16 @@ export class PlanetGameEngine {
       const dir = new THREE.Vector3(p.dir.x, p.dir.y, p.dir.z).normalize();
       const waterGeo = new THREE.CylinderGeometry(p.radius, p.radius, 0.25, 36);
       const waterMat = new THREE.MeshPhysicalMaterial({
-        color: 0xd47d94,
-        roughness: 0.10,
-        metalness: 0.15,
+        color: 0xd97b96,
+        roughness: 0.06,
+        metalness: 0.18,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.08,
+        clearcoatRoughness: 0.04,
+        iridescence: 0.35,
+        iridescenceIOR: 1.33,
+        envMapIntensity: 1.65,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.80,
         depthWrite: false,
       });
       const water = new THREE.Mesh(waterGeo, waterMat);
@@ -1551,6 +1977,7 @@ export class PlanetGameEngine {
     // 8. 10 Sleek Open-Top Dark-Pink Metallic Hover-Ships (6 passenger seats + 1 driver seat)
     this.shipMetalPbr = createShipMetalTextureSet(this.maxAnisotropy);
     this.shipDeckPbr = createShipDeckTextureSet(this.maxAnisotropy);
+    this.shipSeatPbr = createShipSeatTextureSet(this.maxAnisotropy);
     props.ships.forEach((shData) => {
       const dir = new THREE.Vector3(shData.dir.x, shData.dir.y, shData.dir.z).normalize();
       const baseRadius = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
@@ -1563,6 +1990,7 @@ export class PlanetGameEngine {
       const model = buildDarkPinkShipModel(shData, {
         metalPbr: this.shipMetalPbr!,
         deckPbr: this.shipDeckPbr!,
+        seatPbr: this.shipSeatPbr!,
         contactShadowTex: this.contactShadowTex,
       });
       model.group.position.copy(pos);
@@ -1969,24 +2397,32 @@ export class PlanetGameEngine {
       this.spawnDroppedWorldItem(item);
     }
 
-    // Reconcile server DNA with any choices made offline before connection completed
+    // Reconcile server DNA with the player's permanently cached local name/gender
+    // so entering, leaving, refreshing, or reconnecting NEVER changes the cat's name.
     let reconciledDna: CatDNA = data.self.dna;
     let pushGenderToServer = false;
     let pushNameToServer = false;
-    if (!this.localRecordFromServer && this.localRig) {
-      if (this.localGenderChosenOffline && !reconciledDna.genderSelected) {
-        reconciledDna = {
-          ...reconciledDna,
-          gender: this.localRig.dna.gender ?? 'female',
-          genderSelected: true,
-        };
-        pushGenderToServer = true;
-      }
-      if (this.localRenamedOffline && this.localRig.dna.name) {
-        reconciledDna = {
-          ...reconciledDna,
-          name: this.localRig.dna.name,
-        };
+    const prevLocalDna = this.localRig?.dna ?? null;
+    if (prevLocalDna && prevLocalDna.name) {
+      if (!reconciledDna.genderSelected) {
+        // Server has not locked a permanent record yet: ALWAYS preserve the player's existing local name
+        // (and gender choice if already selected in this or a prior session).
+        if (reconciledDna.name !== prevLocalDna.name) {
+          reconciledDna = { ...reconciledDna, name: prevLocalDna.name };
+          pushNameToServer = true;
+        }
+        if (prevLocalDna.genderSelected || this.localGenderChosenOffline) {
+          reconciledDna = {
+            ...reconciledDna,
+            gender: prevLocalDna.gender ?? 'female',
+            genderSelected: true,
+          };
+          pushGenderToServer = true;
+          pushNameToServer = false; // Sent atomically via preserveName on player:select_gender
+        }
+      } else if (this.localRenamedOffline) {
+        // Player explicitly edited their name while offline before reconnecting
+        reconciledDna = { ...reconciledDna, name: prevLocalDna.name };
         pushNameToServer = true;
       }
     }
@@ -2006,9 +2442,8 @@ export class PlanetGameEngine {
     saveLocalPlayerRecord(this.multiplayer.playerId, reconciledRecord, true);
 
     if (pushGenderToServer && reconciledDna.gender) {
-      this.multiplayer.selectGender(reconciledDna.gender);
-    }
-    if (pushNameToServer) {
+      this.multiplayer.selectGender(reconciledDna.gender, reconciledDna.name);
+    } else if (pushNameToServer) {
       this.multiplayer.rename(reconciledDna.name);
     }
 
@@ -2185,6 +2620,7 @@ export class PlanetGameEngine {
 
   private handlePlayerGenderUpdated(playerId: string, dna: CatDNA): void {
     if (playerId === this.multiplayer.playerId) {
+      const wasUnselected = Boolean(this.localRig && !this.localRig.dna.genderSelected);
       if (this.localRig) {
         const prevPos = this.localRig.root.position.clone();
         const prevQuat = this.localRig.root.quaternion.clone();
@@ -2201,6 +2637,18 @@ export class PlanetGameEngine {
         this.localRig.root.position.copy(prevPos);
         this.localRig.root.quaternion.copy(prevQuat);
         this.scene.add(this.localRig.root);
+      }
+      this.persistLocalRecord();
+      if (wasUnselected && dna.genderSelected) {
+        this.audio.playUniqueMeow(dna.voice, 1.0, dna.gender ?? 'female', dna.patternSeed);
+        if (this.localRig) {
+          triggerCatMeowAnimation(this.localRig, dna.voice.durationSec);
+        }
+        this.onToast(
+          dna.gender === 'male'
+            ? `¡Bienvenido, ${dna.name}! Guardado permanentemente.`
+            : `¡Bienvenida, ${dna.name}! Guardado permanentemente.`,
+        );
       }
       this.emitHudSnapshot(true);
       return;
@@ -2233,6 +2681,7 @@ export class PlanetGameEngine {
       if (this.localRig) {
         this.localRig.dna.name = clean;
         updateCatNametag(this.localRig, clean, this.localRig.dna.colors.primary);
+        this.persistLocalRecord();
       }
     } else {
       const rp = this.remotePlayers.get(playerId);
@@ -2663,16 +3112,25 @@ export class PlanetGameEngine {
     if (!ent) return;
     ent.state = sw;
 
-    // Gentle drift reconciliation so our 60Hz local pendulum NEVER snaps or stutters!
+    // Smooth drift reconciliation with local grace window so rapid pumping NEVER stutters!
+    const nowMs = performance.now();
+    const localRidingIdx =
+      this.activeSwingRide && this.activeSwingRide.id === sw.id
+        ? this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx
+        : -1;
+    const inLocalPumpGrace = nowMs - this.lastLocalSwingPumpMs < 420;
+
     for (let i = 0; i < sw.angles.length; i++) {
+      if (i === localRidingIdx && inLocalPumpGrace) continue;
       const angDiff = sw.angles[i] - ent.displayAngles[i];
       const velDiff = sw.angVels[i] - ent.displayAngVels[i];
-      if (Math.abs(angDiff) > 0.35) {
+      if (Math.abs(angDiff) > 0.75) {
         ent.displayAngles[i] = sw.angles[i];
         ent.displayAngVels[i] = sw.angVels[i];
       } else {
-        ent.displayAngles[i] += angDiff * 0.14;
-        ent.displayAngVels[i] += velDiff * 0.25;
+        const k = i === localRidingIdx ? 0.06 : 0.14;
+        ent.displayAngles[i] += angDiff * k;
+        ent.displayAngVels[i] += velDiff * (i === localRidingIdx ? 0.08 : 0.22);
       }
     }
 
@@ -2680,8 +3138,9 @@ export class PlanetGameEngine {
       const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
       if (sw.seats[gIdx] !== this.multiplayer.playerId) {
         this.activeSwingRide = null;
+        this.swingPumpHeld = false;
+        this.emitHudSnapshot(true);
       }
-      this.emitHudSnapshot(true);
     }
   }
 
@@ -2715,8 +3174,8 @@ export class PlanetGameEngine {
       const ent = this.swingEntities.get(res.id);
       if (ent) {
         const gIdx = res.level * 3 + res.seatIdx;
-        if (Math.abs(ent.displayAngVels[gIdx]) < 0.25) {
-          ent.displayAngVels[gIdx] = ent.state.angVels[gIdx] || 0.42;
+        if (Math.abs(ent.displayAngVels[gIdx]) < 0.35) {
+          ent.displayAngVels[gIdx] = ent.state.angVels[gIdx] || 0.65;
         }
         // Frame camera gently behind the cat looking forward along the swing direction
         const swingFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(ent.quat);
@@ -2839,11 +3298,17 @@ export class PlanetGameEngine {
     dir: THREE.Vector3,
     actorRadialHeight: number,
   ): { radius: number; surface: SurfaceType; onSlideDeck?: boolean; shipId?: number } {
-    const terrainR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+    const terrainR = this.getActiveSurfaceRadius(dir.x, dir.y, dir.z);
     let bestR = terrainR;
-    let bestSurface: SurfaceType = getSurfaceTypeAt(dir.x, dir.y, dir.z);
+    let bestSurface: SurfaceType =
+      this.activePlanet === 'ember'
+        ? getPlanet2SurfaceTypeAt(dir.x, dir.y, dir.z)
+        : getSurfaceTypeAt(dir.x, dir.y, dir.z);
     let onSlideDeck = false;
     let shipId: number | undefined;
+    if (this.activePlanet === 'ember') {
+      return { radius: bestR, surface: bestSurface };
+    }
 
     // Check trampolines (solid top surface — prevent walking underneath or clipping through legs)
     for (const tr of this.trampolineColliders) {
@@ -2935,11 +3400,11 @@ export class PlanetGameEngine {
         if (
           Math.abs(rayPt.x) <= SHIP_HULL_HALF_W - 0.14 &&
           Math.abs(rayPt.z) <= SHIP_HULL_HALF_L - 0.16 &&
-          actorRadialHeight >= deckOriginR - 1.35
+          actorRadialHeight >= deckOriginR - 0.38
         ) {
           deckW.set(rayPt.x, SHIP_DECK_Y, rayPt.z).applyQuaternion(sh.quat).add(sh.pos);
           const deckR = deckW.length();
-          if (deckR > bestR && actorRadialHeight >= deckR - 1.15) {
+          if (deckR > bestR && actorRadialHeight >= deckR - 0.34) {
             bestR = deckR;
             bestSurface = 'wood';
             onSlideDeck = false;
@@ -3333,9 +3798,11 @@ export class PlanetGameEngine {
     const bodyColR = collider.bodyRadius * this.localRig.animState.growthScale;
     const blockedMovement = this.isRagdoll || this.faintTimeLeft > 0;
 
-    // 1. Update local planet up normal & keep forward/camera tangent vectors orthonormal via parallel transport
+    // 1. Update active planet gravity center & local up normal via parallel transport
+    this.activePlanet = this.detectActivePlanet(this.playerPos);
+    const activeCenter = this.getActiveCenter(this._v5);
     const prevUp = this._v4.copy(this.playerUp);
-    this.playerUp.copy(this.playerPos).normalize();
+    this.playerUp.copy(this.playerPos).sub(activeCenter).normalize();
     this._q1.setFromUnitVectors(prevUp, this.playerUp);
     this.playerForward.applyQuaternion(this._q1);
     this.camForwardBasis.applyQuaternion(this._q1);
@@ -3376,7 +3843,7 @@ export class PlanetGameEngine {
     // Strength NEVER decreases! Temporary energy drain applies only while sprinting continuously
     // and recovers faster when stopping; adaptation heavily reduces sprint energy cost.
     const strBonus = Math.min(0.28, Math.max(0, this.selfStats.strength - 10) * 0.008);
-    const terrainNormTup = getPlanetTerrainNormal(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+    const terrainNormTup = this.getActiveTerrainNormal(this.playerUp.x, this.playerUp.y, this.playerUp.z);
     this._v3.set(terrainNormTup.x, terrainNormTup.y, terrainNormTup.z);
     const slopeDot = this._v3.dot(this.playerUp);
 
@@ -3386,7 +3853,14 @@ export class PlanetGameEngine {
       this.exhaustedFromRun = false;
     }
     const wantsRun = this.isRunning && !this.exhaustedFromRun && this.selfStats.energy > 0.5;
-    const baseMax = wantsRun ? 14.0 : 7.4;
+    // On Solis dark-earth areas: running is faster & floatier, walking is slightly slower.
+    // On dry yellowed grass patches: normal ground movement (almost no dust/float!).
+    const isOnSolis = this.activePlanet === 'ember';
+    const solisDryGrass = isOnSolis ? getPlanet2DryGrassFactor(this.playerUp.x, this.playerUp.y, this.playerUp.z) : 1.0;
+    const solisDustBoost = isOnSolis ? Math.max(0, 1.0 - THREE.MathUtils.smoothstep(solisDryGrass, 0.38, 0.62)) : 0;
+    const baseMax = wantsRun
+      ? 14.0 * (1.0 + solisDustBoost * 0.38)
+      : 7.4 * (1.0 - solisDustBoost * 0.16);
     const maxSpeed = baseMax * (0.88 + 0.12 * this.localRig.dna.proportions.scale) * (1 + strBonus * 0.55);
     const targetSpeed = inputLen > 0.01 && !blockedMovement ? maxSpeed * Math.min(1, inputLen) : 0;
     const targetTanVel = this._v2.copy(this._moveDir).multiplyScalar(targetSpeed);
@@ -3413,8 +3887,11 @@ export class PlanetGameEngine {
       this.reorthogonalizeTangent(this.playerForward, this.playerUp);
     }
 
-    // 3. Apply spherical planet gravity + independent physical Moon gravity (never disturbs planet!)
-    radialVel -= GRAVITY_ACCEL * delta;
+    // 3. Apply spherical gravity (Planeta Gatuno or Solis) + lighter floaty run gravity on Solis dark earth
+    const localGrav = isOnSolis
+      ? PLANET2_GRAVITY_ACCEL * (wantsRun ? 1.0 - solisDustBoost * 0.28 : 1.0)
+      : GRAVITY_ACCEL;
+    radialVel -= localGrav * delta;
     this.playerVel.copy(tangentVel).addScaledVector(this.playerUp, radialVel);
 
     // Physical Moon own gravity field (gentle lunar pull only when close to the Moon)
@@ -3448,9 +3925,10 @@ export class PlanetGameEngine {
       if (vn < 0) this.playerVel.addScaledVector(toPlayerSun, -vn);
     }
 
-    // Recompute radial unit direction & distance after movement
-    this.playerUp.copy(this.playerPos).normalize();
-    const curRadius = this.playerPos.length();
+    // Recompute radial unit direction & distance relative to active planet center
+    const pCenterAfter = this.getActiveCenter(this._v5);
+    this.playerUp.copy(this.playerPos).sub(pCenterAfter).normalize();
+    const curRadius = this.playerPos.distanceTo(pCenterAfter);
 
     // 4. Physical trampoline entry, stabilization & endless auto-bounce
     const hasMoveInput = inputLen > 0.05 && !blockedMovement;
@@ -3831,12 +4309,13 @@ export class PlanetGameEngine {
       }
     }
 
-    // Keep player position flush on sphere direction
-    this.playerUp.copy(this.playerPos).normalize();
-    const finalGround = this.sampleGroundAt(this.playerUp, this.playerPos.length());
+    // Keep player position flush on active planet sphere direction
+    const pCenterFinal = this.getActiveCenter(this._v5);
+    this.playerUp.copy(this.playerPos).sub(pCenterFinal).normalize();
+    const finalGround = this.sampleGroundAt(this.playerUp, this.playerPos.distanceTo(pCenterFinal));
     this.isOnSlideDeck = Boolean(finalGround.onSlideDeck);
-    if (this.playerPos.length() < finalGround.radius) {
-      this.playerPos.copy(this.playerUp).multiplyScalar(finalGround.radius);
+    if (this.playerPos.distanceTo(pCenterFinal) < finalGround.radius) {
+      this.playerPos.copy(pCenterFinal).addScaledVector(this.playerUp, finalGround.radius);
       this.isGrounded = true;
       this.standingOnShipId = typeof finalGround.shipId === 'number' ? finalGround.shipId : null;
     }
@@ -3946,10 +4425,19 @@ export class PlanetGameEngine {
       ss.model.group.updateMatrixWorld(true);
     }
 
-    // True 60Hz smooth damped pendulum physics (matches server equation — ZERO choppiness!)
-    const maxAngle = 1.22;
-    const subSteps = 2;
+    // True 60Hz smooth damped pendulum physics (matches server — buttery, high-arc & never sticky!)
+    const maxAngle = 1.48;
+    const subSteps = 3;
     const subDt = dt / subSteps;
+
+    // Rhythmic auto-pump when player holds down the "Columpiar" button
+    if (this.swingPumpHeld && this.activeSwingRide) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastLocalSwingPumpMs >= 260) {
+        this.applySwingPumpImpulse(false);
+      }
+    }
+
     for (const sw of this.swingEntities.values()) {
       for (let i = 0; i < sw.displayAngles.length; i++) {
         let ang = sw.displayAngles[i];
@@ -3959,15 +4447,15 @@ export class PlanetGameEngine {
           vel = 0;
         } else {
           for (let s = 0; s < subSteps; s++) {
-            const acc = -5.6 * Math.sin(ang) - 0.34 * vel;
+            const acc = -6.4 * Math.sin(ang) - 0.16 * vel;
             vel += acc * subDt;
             ang += vel * subDt;
             if (ang > maxAngle) {
               ang = maxAngle;
-              vel = -Math.abs(vel) * 0.25;
+              vel = -Math.max(0.35, Math.abs(vel) * 0.65);
             } else if (ang < -maxAngle) {
               ang = -maxAngle;
-              vel = Math.abs(vel) * 0.25;
+              vel = Math.max(0.35, Math.abs(vel) * 0.65);
             }
           }
         }
@@ -4028,11 +4516,17 @@ export class PlanetGameEngine {
         let vRad = sh.vel.dot(up);
         const vHoriz = this._v4.copy(sh.vel).addScaledVector(up, -vRad);
 
-        const groundR = getPlanetSurfaceRadius(up.x, up.y, up.z);
-        const curR = sh.pos.length();
+        const shipPlanet = this.detectActivePlanet(sh.pos);
+        const shipCenter = shipPlanet === 'ember' ? this.planet2Center : this._v5.set(0, 0, 0);
+        const shipGravMaxAlt = shipPlanet === 'ember' ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+        const groundR =
+          shipPlanet === 'ember'
+            ? getPlanet2SurfaceRadius(up.x, up.y, up.z)
+            : getPlanetSurfaceRadius(up.x, up.y, up.z);
+        const curR = sh.pos.distanceTo(shipCenter);
         const alt = Math.max(0, curR - groundR);
-        const inSpace = alt >= SHIP_GRAVITY_MAX_ALT;
-        const gravFactor = Math.max(0, Math.min(1, 1 - Math.max(0, alt - 65) / 30));
+        const inSpace = alt >= shipGravMaxAlt;
+        const gravFactor = Math.max(0, Math.min(1, 1 - Math.max(0, alt - (shipGravMaxAlt - 30)) / 30));
 
         const wantUp = this.shipThrustUp || this.keys.has('Space');
         const wantDown = this.shipThrustDown || this.keys.has('KeyC');
@@ -4041,41 +4535,41 @@ export class PlanetGameEngine {
         sh.isInSpace = inSpace;
 
         if (wantUp) {
-          vRad = Math.min(24.0, vRad + 28.0 * dt);
+          vRad = Math.min(inSpace ? 56.0 : 32.0, vRad + (inSpace ? 48.0 : 38.0) * dt);
         } else if (wantDown) {
-          vRad = Math.max(-24.0, vRad - 26.0 * dt);
+          vRad = Math.max(inSpace ? -56.0 : -30.0, vRad - (inSpace ? 48.0 : 34.0) * dt);
         } else if (inSpace) {
           // Out in outer space: ZERO gravity! Ship stays floating peacefully where released.
           vRad *= Math.exp(-4.2 * dt);
           if (Math.abs(vRad) < 0.03) vRad = 0;
         } else if (alt > 0.04 || vRad > 0.02) {
           // Inside planet gravity: falls faster and faster until landing smoothly!
-          vRad = Math.max(-34.0, vRad - SHIP_GRAVITY_ACCEL * gravFactor * dt);
+          vRad = Math.max(-38.0, vRad - SHIP_GRAVITY_ACCEL * gravFactor * dt);
         } else {
           vRad = 0;
         }
 
-        // Horizontal flight speed (fluid & responsive on joystick & keyboard)
-        const maxCruise = alt > 0.25 || wantUp ? 25.0 : 12.5;
+        // Faster, buttery horizontal flight speed (extra fast deep-space cruise to reach Solis!)
+        const maxCruise = inSpace ? 72.0 : alt > 0.25 || wantUp ? 36.0 : 18.0;
         const targetHoriz = this._v5.copy(moveDir).multiplyScalar(maxCruise * inputLen);
-        const hAccel = inputLen > 0.06 ? 6.8 : alt > 0.25 ? 2.4 : 8.5;
+        const hAccel = inputLen > 0.06 ? 8.2 : alt > 0.25 ? 2.8 : 9.5;
         vHoriz.lerp(targetHoriz, 1 - Math.exp(-hAccel * dt));
 
         // Gently rotate ship nose toward travel direction when steering
         if (inputLen > 0.08) {
           const turnCross = this._v5.crossVectors(curShipFwd, moveDir).dot(up);
-          const turnRate = Math.min(1, dt * 5.8);
+          const turnRate = Math.min(1, dt * 6.8);
           curShipFwd.lerp(moveDir, turnRate);
           this.reorthogonalizeTangent(curShipFwd, up);
-          steerRollTarget = THREE.MathUtils.clamp(-turnCross * 0.16, -0.14, 0.14);
+          steerRollTarget = THREE.MathUtils.clamp(-turnCross * 0.18, -0.16, 0.16);
           yokeTarget = THREE.MathUtils.clamp(turnCross * 0.85, -0.75, 0.75);
         }
         steerPitchTarget = THREE.MathUtils.clamp(
-          (wantUp ? -0.07 : wantDown ? 0.07 : 0) + inputLen * 0.045,
-          -0.12,
-          0.12,
+          (wantUp ? -0.08 : wantDown ? 0.08 : 0) + inputLen * 0.05,
+          -0.13,
+          0.13,
         );
-        forwardSpeedRatio = Math.min(1, vHoriz.length() / 18.0);
+        forwardSpeedRatio = Math.min(1, vHoriz.length() / 28.0);
 
         sh.vel.copy(vHoriz).addScaledVector(up, vRad);
         sh.pos.addScaledVector(sh.vel, dt);
@@ -4095,11 +4589,16 @@ export class PlanetGameEngine {
           }
         }
 
-        // Clamp ship upright to curved planet sphere surface (no clipping underground!)
-        const newUp = this._v1.copy(sh.pos).normalize();
-        const newGroundR = getPlanetSurfaceRadius(newUp.x, newUp.y, newUp.z);
-        if (sh.pos.length() < newGroundR) {
-          sh.pos.copy(newUp).multiplyScalar(newGroundR);
+        // Clamp ship upright to whichever planet sphere it's closest to (no clipping underground!)
+        const nextShipPlanet = this.detectActivePlanet(sh.pos);
+        const nextCenter = nextShipPlanet === 'ember' ? this.planet2Center : this._v5.set(0, 0, 0);
+        const newUp = this._v1.copy(sh.pos).sub(nextCenter).normalize();
+        const newGroundR =
+          nextShipPlanet === 'ember'
+            ? getPlanet2SurfaceRadius(newUp.x, newUp.y, newUp.z)
+            : getPlanetSurfaceRadius(newUp.x, newUp.y, newUp.z);
+        if (sh.pos.distanceTo(nextCenter) < newGroundR) {
+          sh.pos.copy(nextCenter).addScaledVector(newUp, newGroundR);
           const newVRad = sh.vel.dot(newUp);
           if (newVRad < 0) {
             if (newVRad < -6.5) {
@@ -4108,7 +4607,8 @@ export class PlanetGameEngine {
             sh.vel.addScaledVector(newUp, -newVRad);
           }
         }
-        sh.isInSpace = sh.pos.length() - newGroundR >= SHIP_GRAVITY_MAX_ALT;
+        const nextGravMaxAlt = nextShipPlanet === 'ember' ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+        sh.isInSpace = sh.pos.distanceTo(nextCenter) - newGroundR >= nextGravMaxAlt;
         this.reorthogonalizeTangent(curShipFwd, newUp);
         this.buildOrientationFromUpForward(sh.quat, newUp, curShipFwd);
         sh.invQuat.copy(sh.quat).invert();
@@ -4132,7 +4632,7 @@ export class PlanetGameEngine {
         sh.pos.lerp(sh.targetPos, alpha);
         sh.quat.slerp(sh.targetQuat, alpha);
         sh.invQuat.copy(sh.quat).invert();
-        forwardSpeedRatio = Math.min(1, sh.vel.length() / 18.0);
+        forwardSpeedRatio = Math.min(1, sh.vel.length() / 28.0);
       }
 
       // Smooth visual hull banking & yoke turn animation
@@ -4183,7 +4683,7 @@ export class PlanetGameEngine {
         sh.model.groundShadow.scale.set(sFactor, 1, sFactor);
       }
 
-      // Carry unseated local cat seamlessly along with the deck as it flies & turns!
+      // Carry unseated local cat seamlessly along with the deck as it flies, climbs & turns!
       if (
         this.standingOnShipId === sh.id &&
         !this.activeShipRide &&
@@ -4202,6 +4702,20 @@ export class PlanetGameEngine {
           this.playerUp.copy(this.playerPos).normalize();
           this.reorthogonalizeTangent(this.playerForward, this.playerUp);
           this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
+          // Prevent slipping through the open deck during rapid climb/descent unless jumping
+          const shipUpLocal = this._v3.copy(this.playerPos).sub(sh.pos).applyQuaternion(sh.invQuat);
+          const relRadVel = this.playerVel.dot(this.playerUp) - sh.vel.dot(this.playerUp);
+          if (
+            Math.abs(shipUpLocal.x) <= SHIP_HULL_HALF_W - 0.14 &&
+            Math.abs(shipUpLocal.z) <= SHIP_HULL_HALF_L - 0.16 &&
+            shipUpLocal.y >= SHIP_DECK_Y - 0.30 &&
+            shipUpLocal.y <= SHIP_DECK_Y + 0.18 &&
+            relRadVel <= 1.2
+          ) {
+            shipUpLocal.y = SHIP_DECK_Y;
+            this.playerPos.copy(shipUpLocal).applyQuaternion(sh.quat).add(sh.pos);
+            this.playerUp.copy(this.playerPos).normalize();
+          }
         }
       }
     }
@@ -4220,10 +4734,10 @@ export class PlanetGameEngine {
     const tangentLocal = this._v1;
     slide.curve.getTangentAt(tCur, tangentLocal).normalize();
 
-    // Balanced brisk gravity physics (identical force & speed formula on BOTH curved & straight slides!)
+    // Faster, silkier gravity physics on both curved & straight slides!
     const slopeDrop = Math.max(0.08, -tangentLocal.y);
-    const accel = Math.max(2.2, slopeDrop * 19.5 - ride.speed * 0.42);
-    ride.speed = Math.min(18.5, Math.max(3.2, ride.speed + accel * delta));
+    const accel = Math.max(3.6, slopeDrop * 26.0 - ride.speed * 0.34);
+    ride.speed = Math.min(24.5, Math.max(4.6, ride.speed + accel * delta));
     ride.distAlong += ride.speed * delta;
 
     if (ride.distAlong >= slide.length) {
@@ -4238,7 +4752,7 @@ export class PlanetGameEngine {
       this.playerPos.copy(this.playerUp).multiplyScalar(Math.max(gR, this.playerPos.length()));
       this.reorthogonalizeTangent(exitDir, this.playerUp);
       this.playerForward.copy(exitDir);
-      this.playerVel.copy(exitDir).multiplyScalar(Math.min(7.5, ride.speed * 0.48));
+      this.playerVel.copy(exitDir).multiplyScalar(Math.min(10.5, ride.speed * 0.52));
       this.isGrounded = true;
       this.activeSlideRide = null;
       this.localRig.animState.landSquash = 0.35;
@@ -4361,9 +4875,9 @@ export class PlanetGameEngine {
     }
     this.nearbySlide = bestSlide;
 
-    // Check nearby open-top dark-pink hover-ships (STRICT seat exclusivity: only empty seats!)
-    let bestShip: { id: number; closestPassengerSeat: number | null; driverAvailable: boolean } | null = null;
-    let bestShipDist = 9.2;
+    // Check nearby open-top dark-pink hover-ships (STRICT seat exclusivity: ONLY empty seats appear!)
+    let bestShip: PlaygroundUIState['nearbyShip'] = null;
+    let bestShipDist = 9.5;
     if (
       !this.activeShipRide &&
       !this.activeSeesawRide &&
@@ -4379,8 +4893,13 @@ export class PlanetGameEngine {
 
         let closestPassengerSeat: number | null = null;
         let closestPassDist = Infinity;
+        let closestAnySeat: number | null = null;
+        let closestAnyDist = Infinity;
+        const freePassengerIndices: number[] = [];
+
         for (let i = 0; i < 6; i++) {
           if (sh.seats[i] !== null) continue; // Seat occupied — NEVER selectable!
+          freePassengerIndices.push(i);
           seatWorld
             .set(SHIP_SEAT_LOCAL_COORDS[i].x, SHIP_SEAT_LOCAL_COORDS[i].y, SHIP_SEAT_LOCAL_COORDS[i].z)
             .applyQuaternion(sh.quat)
@@ -4390,16 +4909,56 @@ export class PlanetGameEngine {
             closestPassDist = ds;
             closestPassengerSeat = i;
           }
+          if (ds < closestAnyDist) {
+            closestAnyDist = ds;
+            closestAnySeat = i;
+          }
         }
         const driverAvailable = sh.seats[6] === null;
+        if (driverAvailable) {
+          seatWorld
+            .set(SHIP_SEAT_LOCAL_COORDS[6].x, SHIP_SEAT_LOCAL_COORDS[6].y, SHIP_SEAT_LOCAL_COORDS[6].z)
+            .applyQuaternion(sh.quat)
+            .add(sh.pos);
+          const dd = this.playerPos.distanceTo(seatWorld);
+          if (dd < closestAnyDist) {
+            closestAnyDist = dd;
+            closestAnySeat = 6;
+          }
+        }
         // If ALL 7 seats are taken, NO button appears at all!
-        if (closestPassengerSeat === null && !driverAvailable) continue;
+        if (freePassengerIndices.length === 0 && !driverAvailable) continue;
+
+        const availableSeats: NonNullable<PlaygroundUIState['nearbyShip']>['availableSeats'] = [];
+        for (const idx of freePassengerIndices) {
+          availableSeats.push({
+            seatIdx: idx,
+            isDriver: false,
+            isClosest: idx === closestAnySeat,
+            label: 'Subir',
+          });
+        }
+        if (driverAvailable) {
+          availableSeats.push({
+            seatIdx: 6,
+            isDriver: true,
+            isClosest: closestAnySeat === 6,
+            label: 'Conducir',
+          });
+        }
 
         bestShipDist = dShip;
-        bestShip = { id: sh.id, closestPassengerSeat, driverAvailable };
+        bestShip = { id: sh.id, closestPassengerSeat, driverAvailable, availableSeats };
       }
     }
     this.nearbyShip = bestShip;
+    const shipSig = bestShip
+      ? `${bestShip.id}:${bestShip.availableSeats.map((s) => `${s.seatIdx}${s.isClosest ? '*' : ''}`).join(',')}`
+      : '';
+    if (shipSig !== this.lastNearbyShipSig) {
+      this.lastNearbyShipSig = shipSig;
+      this.emitHudSnapshot(true);
+    }
 
     if (
       this.heldItem ||
@@ -4642,11 +5201,12 @@ export class PlanetGameEngine {
       .addScaledVector(up, vertDist + (this.activeShipRide ? 2.4 : 1.45))
       .addScaledVector(this.camForwardBasis, -horizDist);
 
-    // Prevent camera from clipping below curved planet hills!
-    const camDir = this._v2.copy(targetCamPos).normalize();
-    const minCamR = getPlanetSurfaceRadius(camDir.x, camDir.y, camDir.z) + 1.15;
-    if (targetCamPos.length() < minCamR) {
-      targetCamPos.copy(camDir).multiplyScalar(minCamR);
+    // Prevent camera from clipping below curved active planet hills!
+    const camCenter = this.getActiveCenter(this._v4);
+    const camDir = this._v2.copy(targetCamPos).sub(camCenter).normalize();
+    const minCamR = this.getActiveSurfaceRadius(camDir.x, camDir.y, camDir.z) + 1.15;
+    if (targetCamPos.distanceTo(camCenter) < minCamR) {
+      targetCamPos.copy(camCenter).addScaledVector(camDir, minCamR);
     }
 
     const camAlpha = 1 - Math.exp(-13 * delta);
@@ -4656,6 +5216,20 @@ export class PlanetGameEngine {
       .copy(this.playerPos)
       .addScaledVector(up, this.activeShipRide ? 1.6 : 1.35);
     this.camLookTarget.lerp(lookTarget, 1 - Math.exp(-18 * delta));
+
+    // Subtle dynamic FOV boost when flying a fast ship or sliding fast for crisp sense of speed
+    let targetFov = 58;
+    if (this.activeShipRide) {
+      const sh = this.shipEntities.get(this.activeShipRide.id);
+      if (sh) targetFov = 58 + Math.min(9, sh.vel.length() * 0.24);
+    } else if (this.activeSlideRide) {
+      targetFov = 58 + Math.min(6, this.activeSlideRide.speed * 0.22);
+    }
+    const nextFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-5.5 * delta));
+    if (Math.abs(nextFov - this.camera.fov) > 0.04) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
 
     // Smooth camera up vector aligned with spherical gravity so horizon ALWAYS feels level!
     this.camera.up.lerp(up, 1 - Math.exp(-11 * delta)).normalize();
@@ -4698,27 +5272,32 @@ export class PlanetGameEngine {
     this.stepYarnBalls(delta);
     this.stepRemotePlayers(delta);
     this.stepCamera(delta);
+    this.emitShipSeatScreenPrompts();
 
-    // 2. Shared planet sky, heliocentric orbit, axial day/night, night-side Moon & 4 slow seasons
+    // 2. Shared planet sky, heliocentric orbit, axial day/night, night-side Moon & second giant planet Solis
     const worldElapsedSec = this.getSharedWorldElapsedSec();
+    this.activePlanet = this.detectActivePlanet(this.playerPos);
     this.lastTelemetry = this.sky.update(
       worldElapsedSec,
       this.playerPos,
       this.playerUp,
       this.scene,
       delta,
+      this.activePlanet,
     );
+    this.updateSecondPlanetVisuals(worldElapsedSec, delta);
     this.updateSeasonalTerrainColors(this.lastTelemetry);
     this.updateSeasonalTreesAndPotatoes(this.lastTelemetry);
     this.updateSeasonalWeatherEffects(delta, this.lastTelemetry);
 
-    // 3. Ambient wind / winter rain / birds / crickets audio modulation
+    // 3. Ambient wind / winter rain / birds / crickets (or warm arid desert wind on Solis!)
     this.audio.updateAmbience(
       this.totalElapsed,
       this.lastTelemetry.sunAltitude,
       this.lastTelemetry.cloudDensityAtSun,
       this.lastTelemetry.rainFactor,
       this.lastTelemetry.windFactor,
+      this.activePlanet === 'ember',
     );
 
     // 4. Real-time multiplayer sync (~30Hz while active, gentle heartbeat when idle)
@@ -4901,6 +5480,7 @@ export class PlanetGameEngine {
       faintSecondsLeft: Math.ceil(this.faintTimeLeft),
       soundEnabled: this.audio.isEnabled(),
       surface: this.currentSurface,
+      currentPlanet: this.activePlanet,
       ageText: this.localRig ? formatCatAgeSpanish(this.localRig.dna.bornAt, serverNow) : '1 seg',
       lifeStageLabel: getCatLifeStageLabel(growthScale),
       growthScale,
@@ -4945,7 +5525,15 @@ export class PlanetGameEngine {
         10.6 *
         (this.localRig ? 0.94 + 0.06 * this.localRig.dna.proportions.legLength : 1) *
         adaptJumpBoost;
-      this.playerVel.addScaledVector(this.playerUp, jumpImpulse - radialSpeed);
+      let shipRadial = 0;
+      if (this.standingOnShipId !== null) {
+        const ent = this.shipEntities.get(this.standingOnShipId);
+        if (ent) {
+          shipRadial = Math.max(0, ent.vel.dot(this.playerUp));
+        }
+      }
+      this.playerVel.addScaledVector(this.playerUp, jumpImpulse + shipRadial - radialSpeed);
+      this.standingOnShipId = null;
       this.isGrounded = false;
       this.coyoteTimeLeft = 0;
       const adaptJump = Math.min(1, this.selfStats.staminaAdaptation / 100);
@@ -5051,27 +5639,56 @@ export class PlanetGameEngine {
     });
   }
 
-  public pumpSwing(): void {
+  private applySwingPumpImpulse(playSound: boolean): void {
     if (!this.activeSwingRide) return;
-    this.audio.unlock();
-    this.audio.playClick();
-    // Instant local pendulum impulse so swinging feels buttery smooth & zero-latency!
+    if (playSound) {
+      this.audio.unlock();
+      this.audio.playClick();
+    }
+    const maxAngle = 1.48;
+    const maxVel = 4.65;
+    this.lastLocalSwingPumpMs = performance.now();
+    // Instant local pendulum impulse — buttery smooth, higher arc & zero-latency!
     const ent = this.swingEntities.get(this.activeSwingRide.id);
     if (ent) {
       const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
       const curVel = ent.displayAngVels[gIdx];
       const curAng = ent.displayAngles[gIdx];
-      const dir = Math.abs(curVel) > 0.08 ? Math.sign(curVel) : curAng <= 0 ? 1 : -1;
-      ent.displayAngVels[gIdx] = Math.max(-3.75, Math.min(3.75, curVel + dir * 0.82));
+      let dir: number;
+      if (Math.abs(curAng) > maxAngle * 0.82 && Math.sign(curAng) === Math.sign(curVel)) {
+        dir = -Math.sign(curAng);
+      } else if (Math.abs(curVel) > 0.08) {
+        dir = Math.sign(curVel);
+      } else {
+        dir = curAng <= 0 ? 1 : -1;
+      }
+      ent.displayAngVels[gIdx] = Math.max(-maxVel, Math.min(maxVel, curVel + dir * 1.15));
     }
     if (this.connected) {
       this.multiplayer.pumpSwing();
     }
   }
 
+  public pumpSwing(): void {
+    this.applySwingPumpImpulse(true);
+  }
+
+  public setSwingPumpHeld(active: boolean): void {
+    if (!this.activeSwingRide) {
+      this.swingPumpHeld = false;
+      return;
+    }
+    const wasHeld = this.swingPumpHeld;
+    this.swingPumpHeld = active;
+    if (active && !wasHeld) {
+      this.applySwingPumpImpulse(true);
+    }
+  }
+
   public leaveSwing(): void {
     if (!this.activeSwingRide) return;
     this.audio.unlock();
+    this.swingPumpHeld = false;
     const ride = this.activeSwingRide;
     const ent = this.swingEntities.get(ride.id);
     this.activeSwingRide = null;
@@ -5103,16 +5720,64 @@ export class PlanetGameEngine {
       towerId: this.nearbySlide.towerId,
       slideIdx: this.nearbySlide.slideIdx,
       distAlong: 0.05,
-      speed: 3.6,
+      speed: 5.2,
     };
     this.isRagdoll = false;
     this.emitHudSnapshot(true);
   }
 
-  public sitShipPassenger(): void {
+  private emitShipSeatScreenPrompts(): void {
+    if (!this.onShipSeatPrompts) return;
+    if (!this.nearbyShip || this.nearbyShip.availableSeats.length === 0) {
+      this.onShipSeatPrompts([]);
+      return;
+    }
+    const ent = this.shipEntities.get(this.nearbyShip.id);
+    if (!ent) {
+      this.onShipSeatPrompts([]);
+      return;
+    }
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const proj = this._v5;
+    const prompts: ShipSeatScreenPrompt[] = [];
+
+    for (const s of this.nearbyShip.availableSeats) {
+      if (ent.seats[s.seatIdx] !== null) continue;
+      const anchor = ent.model.seatAnchors[s.seatIdx];
+      if (anchor) {
+        anchor.getWorldPosition(proj);
+      } else {
+        const sc = SHIP_SEAT_LOCAL_COORDS[s.seatIdx];
+        proj.set(sc.x, sc.y, sc.z).applyQuaternion(ent.quat).add(ent.pos);
+      }
+      // Lift prompt cleanly above backrest/headrest so button hovers right over the seat
+      this._v4.set(0, s.isDriver ? 1.25 : 1.02, 0).applyQuaternion(ent.quat);
+      proj.add(this._v4);
+      proj.project(this.camera);
+
+      const onScreen = proj.z >= -1 && proj.z <= 1 && proj.x >= -0.96 && proj.x <= 0.96 && proj.y >= -0.94 && proj.y <= 0.92;
+      prompts.push({
+        shipId: ent.id,
+        seatIdx: s.seatIdx,
+        isDriver: s.isDriver,
+        isClosest: s.isClosest,
+        label: s.label,
+        screenX: (proj.x * 0.5 + 0.5) * w,
+        screenY: (-proj.y * 0.5 + 0.5) * h,
+        onScreen,
+      });
+    }
+    this.onShipSeatPrompts(prompts);
+  }
+
+  public sitShipSeat(seatIdx: number, shipId?: number): void {
+    const targetShipId = typeof shipId === 'number' ? shipId : this.nearbyShip?.id;
     if (
-      !this.nearbyShip ||
-      this.nearbyShip.closestPassengerSeat === null ||
+      targetShipId === undefined ||
+      !Number.isInteger(seatIdx) ||
+      seatIdx < 0 ||
+      seatIdx > 6 ||
       this.activeShipRide ||
       this.activeSeesawRide ||
       this.activeSwingRide ||
@@ -5120,45 +5785,34 @@ export class PlanetGameEngine {
     ) {
       return;
     }
-    this.audio.unlock();
-    if (this.connected) {
-      this.multiplayer.sitShip(this.nearbyShip.id, this.nearbyShip.closestPassengerSeat);
+    const ent = this.shipEntities.get(targetShipId);
+    if (!ent) return;
+    // Strict client-side exclusivity guard: refuse occupied seats!
+    if (ent.seats[seatIdx] !== null && ent.seats[seatIdx] !== this.multiplayer.playerId) {
+      this.onToast(seatIdx === 6 ? 'El asiento del conductor ya está ocupado.' : 'Ese asiento ya está ocupado.');
       return;
     }
-    const ent = this.shipEntities.get(this.nearbyShip.id);
-    if (!ent) return;
-    ent.seats[this.nearbyShip.closestPassengerSeat] = this.multiplayer.playerId;
+    this.audio.unlock();
+    if (this.connected) {
+      this.multiplayer.sitShip(ent.id, seatIdx);
+      return;
+    }
+    ent.seats[seatIdx] = this.multiplayer.playerId;
     this.handleShipSeatResult({
       ok: true,
       shipId: ent.id,
-      seatIdx: this.nearbyShip.closestPassengerSeat,
+      seatIdx,
     });
   }
 
+  public sitShipPassenger(): void {
+    if (!this.nearbyShip || this.nearbyShip.closestPassengerSeat === null) return;
+    this.sitShipSeat(this.nearbyShip.closestPassengerSeat, this.nearbyShip.id);
+  }
+
   public sitShipDriver(): void {
-    if (
-      !this.nearbyShip ||
-      !this.nearbyShip.driverAvailable ||
-      this.activeShipRide ||
-      this.activeSeesawRide ||
-      this.activeSwingRide ||
-      this.activeSlideRide
-    ) {
-      return;
-    }
-    this.audio.unlock();
-    if (this.connected) {
-      this.multiplayer.sitShip(this.nearbyShip.id, 6);
-      return;
-    }
-    const ent = this.shipEntities.get(this.nearbyShip.id);
-    if (!ent) return;
-    ent.seats[6] = this.multiplayer.playerId;
-    this.handleShipSeatResult({
-      ok: true,
-      shipId: ent.id,
-      seatIdx: 6,
-    });
+    if (!this.nearbyShip || !this.nearbyShip.driverAvailable) return;
+    this.sitShipSeat(6, this.nearbyShip.id);
   }
 
   public setShipThrustUp(active: boolean): void {
@@ -5579,27 +6233,24 @@ export class PlanetGameEngine {
     if (!this.localRig || this.localRig.dna.genderSelected) return;
     this.audio.unlock();
     this.audio.playClick();
+    if (this.connected) {
+      // Server authoritatively picks a globally unique invented gendered name and broadcasts player:gender_updated
+      this.multiplayer.selectGender(gender);
+      return;
+    }
+    const takenNames = new Set<string>();
+    for (const rp of this.remotePlayers.values()) takenNames.add(rp.rig.dna.name);
+    for (const fr of this.friends) takenNames.add(fr.name);
+    const genderedName = pickUniqueGenderedName(gender, takenNames, this.localRig.dna.seed ^ Date.now());
     const updatedDna: CatDNA = {
       ...this.localRig.dna,
+      name: genderedName,
       gender,
       genderSelected: true,
     };
+    this.localGenderChosenOffline = true;
+    this.localRenamedOffline = true;
     this.handlePlayerGenderUpdated(this.multiplayer.playerId, updatedDna);
-    this.audio.playUniqueMeow(updatedDna.voice, 1.0, gender, updatedDna.patternSeed);
-    if (this.localRig) {
-      triggerCatMeowAnimation(this.localRig, updatedDna.voice.durationSec);
-    }
-    if (this.connected) {
-      this.multiplayer.selectGender(gender);
-    } else {
-      this.localGenderChosenOffline = true;
-    }
-    this.persistLocalRecord();
-    this.onToast(
-      gender === 'male'
-        ? `${updatedDna.name} ahora es Macho. Guardado permanentemente.`
-        : `${updatedDna.name} ahora es Hembra. Guardado permanentemente.`,
-    );
   }
 
   public previewOwnMeow(): void {
@@ -5608,6 +6259,164 @@ export class PlanetGameEngine {
       this.audio.playUniqueMeow(dna.voice, 1.0, dna.gender ?? 'female', dna.patternSeed);
       triggerCatMeowAnimation(this.localRig, dna.voice.durationSec);
     }
+  }
+
+  public returnToSpawn(): void {
+    this.audio.unlock();
+    this.audio.playClick();
+
+    // Cleanly exit any active ride, ship, climb, or ragdoll before teleporting
+    if (this.activeShipRide) {
+      const ride = this.activeShipRide;
+      const ent = this.shipEntities.get(ride.id);
+      this.activeShipRide = null;
+      this.shipThrustUp = false;
+      this.shipThrustDown = false;
+      if (this.connected) {
+        this.multiplayer.leaveShip();
+      } else if (ent && ent.seats[ride.seatIdx] === this.multiplayer.playerId) {
+        ent.seats[ride.seatIdx] = null;
+      }
+    }
+    if (this.activeSeesawRide) {
+      const ride = this.activeSeesawRide;
+      const ent = this.seesawEntities.get(ride.id);
+      this.activeSeesawRide = null;
+      if (this.connected) {
+        this.multiplayer.leaveSeesaw();
+      } else if (ent) {
+        const arr = ride.side === 'A' ? ent.state.seatsA : ent.state.seatsB;
+        if (arr[ride.seatIdx] === this.multiplayer.playerId) arr[ride.seatIdx] = null;
+      }
+    }
+    if (this.activeSwingRide) {
+      const ride = this.activeSwingRide;
+      const ent = this.swingEntities.get(ride.id);
+      this.activeSwingRide = null;
+      this.swingPumpHeld = false;
+      if (this.connected) {
+        this.multiplayer.leaveSwing();
+      } else if (ent) {
+        const gIdx = ride.level * 3 + ride.seatIdx;
+        if (ent.state.seats[gIdx] === this.multiplayer.playerId) ent.state.seats[gIdx] = null;
+      }
+    }
+
+    this.activeSlideRide = null;
+    this.standingOnShipId = null;
+    this.climbState = null;
+    this.isRagdoll = false;
+    this.currentEmote = null;
+    this.emoteTimeLeft = 0;
+    this.activeTrampolineIdx = null;
+    this.nearbySeesaw = null;
+    this.nearbySwing = null;
+    this.nearbySlide = null;
+    this.nearbyShip = null;
+    this.lastNearbyShipSig = '';
+    this.interactPrompt = null;
+    this.onShipSeatPrompts?.([]);
+
+    // Exact shared spawn hub (North Pole meadow on Planeta Gatuno where all players appear)
+    this.activePlanet = 'main';
+    const spawnR = getPlanetSurfaceRadius(0, 1, 0);
+    this.playerUp.set(0, 1, 0);
+    this.playerPos.set(0, spawnR, 0);
+    this.playerForward.set(0, 0, 1);
+    this.camForwardBasis.set(0, 0, 1);
+    this.playerVel.set(0, 0, 0);
+    this.isGrounded = true;
+    this.wasGroundedPrev = true;
+
+    if (this.localRig) {
+      this.localRig.root.position.copy(this.playerPos);
+      this.buildOrientationFromUpForward(this.localRig.root.quaternion, this.playerUp, this.playerForward);
+      this.localRig.root.updateMatrixWorld(true);
+    }
+
+    // Snap camera immediately so returning from space or Solis feels crisp & instant
+    const horizDist = Math.cos(this.camPitch) * this.camDist;
+    const vertDist = Math.sin(this.camPitch) * this.camDist;
+    this.camCurrentPos
+      .copy(this.playerPos)
+      .addScaledVector(this.playerUp, vertDist + 1.45)
+      .addScaledVector(this.camForwardBasis, -horizDist);
+    this.camLookTarget.copy(this.playerPos).addScaledVector(this.playerUp, 1.35);
+    this.camera.up.copy(this.playerUp);
+    this.camera.position.copy(this.camCurrentPos);
+    this.camera.lookAt(this.camLookTarget);
+
+    this.lastNetSendMs = 0; // Push updated spawn position to server on next tick
+    this.persistLocalRecord();
+    this.onToast('Volviste al punto de inicio.');
+    this.emitHudSnapshot(true);
+  }
+
+  public travelToSolis(): void {
+    this.audio.unlock();
+    this.audio.playClick();
+    if (this.activePlanet === 'ember') {
+      this.returnToSpawn();
+      return;
+    }
+
+    // Cleanly exit any ride, ship, climb, or ragdoll before travelling to Solis
+    if (this.activeShipRide) {
+      this.activeShipRide = null;
+      this.shipThrustUp = false;
+      this.shipThrustDown = false;
+      if (this.connected) this.multiplayer.leaveShip();
+    }
+    if (this.activeSeesawRide) {
+      this.activeSeesawRide = null;
+      if (this.connected) this.multiplayer.leaveSeesaw();
+    }
+    if (this.activeSwingRide) {
+      this.activeSwingRide = null;
+      this.swingPumpHeld = false;
+      if (this.connected) this.multiplayer.leaveSwing();
+    }
+    this.activeSlideRide = null;
+    this.standingOnShipId = null;
+    this.climbState = null;
+    this.isRagdoll = false;
+    this.onShipSeatPrompts?.([]);
+
+    // Land on a sunlit warm dark-earth ridge of Solis facing Planeta Gatuno
+    this.activePlanet = 'ember';
+    const dir = new THREE.Vector3(-0.62, 0.56, -0.55).normalize();
+    const surfR = getPlanet2SurfaceRadius(dir.x, dir.y, dir.z);
+    this.playerUp.copy(dir);
+    this.playerPos.copy(this.planet2Center).addScaledVector(dir, surfR);
+    const lookHome = new THREE.Vector3(0, 0, 0).sub(this.playerPos).normalize();
+    this.playerForward.copy(lookHome);
+    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    this.camForwardBasis.copy(this.playerForward);
+    this.playerVel.set(0, 0, 0);
+    this.isGrounded = true;
+    this.wasGroundedPrev = true;
+
+    if (this.localRig) {
+      this.localRig.root.position.copy(this.playerPos);
+      this.buildOrientationFromUpForward(this.localRig.root.quaternion, this.playerUp, this.playerForward);
+      this.localRig.root.updateMatrixWorld(true);
+    }
+
+    const horizDist = Math.cos(this.camPitch) * this.camDist;
+    const vertDist = Math.sin(this.camPitch) * this.camDist;
+    this.camCurrentPos
+      .copy(this.playerPos)
+      .addScaledVector(this.playerUp, vertDist + 1.45)
+      .addScaledVector(this.camForwardBasis, -horizDist);
+    this.camLookTarget.copy(this.playerPos).addScaledVector(this.playerUp, 1.35);
+    this.camera.up.copy(this.playerUp);
+    this.camera.position.copy(this.camCurrentPos);
+    this.camera.lookAt(this.camLookTarget);
+
+    this.lastNetSendMs = 0;
+    this.persistLocalRecord();
+    this.onToast('Llegaste a Solis: un planeta cálido 3× más grande.');
+    this.emitHudSnapshot(true);
   }
 
   public renameSelf(rawName: string): boolean {
@@ -5677,6 +6486,7 @@ export class PlanetGameEngine {
     this.keys.clear();
     this.shipThrustUp = false;
     this.shipThrustDown = false;
+    this.swingPumpHeld = false;
   };
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
@@ -5784,7 +6594,23 @@ export class PlanetGameEngine {
       this.shipDeckPbr.roughnessMap.dispose();
       this.shipDeckPbr = null;
     }
+    if (this.shipSeatPbr) {
+      this.shipSeatPbr.map.dispose();
+      this.shipSeatPbr.bumpMap.dispose();
+      this.shipSeatPbr.roughnessMap.dispose();
+      this.shipSeatPbr = null;
+    }
 
+    if (this.planet2Group) {
+      this.disposeObject3D(this.planet2Group);
+      this.planet2Group = null;
+    }
+    if (this.solisDustPoints) {
+      this.solisDustPoints.geometry.dispose();
+      this.solisDustMat?.dispose();
+      this.solisDustPoints = null;
+      this.solisDustMat = null;
+    }
     if (this.localRig) disposeCatRig(this.localRig);
     for (const rp of this.remotePlayers.values()) disposeCatRig(rp.rig);
     this.contactShadowTex.dispose();

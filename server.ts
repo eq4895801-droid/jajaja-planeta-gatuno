@@ -26,16 +26,19 @@ import type {
 import {
   DAY_CYCLE_SECONDS,
   INITIAL_TIME_OFFSET_SEC,
+  PLANET2_CENTER,
+  PLANET2_RADIUS,
   SHIP_GRAVITY_ACCEL,
   SHIP_GRAVITY_MAX_ALT,
   computeCatGrowthScale,
   createRng,
+  getPlanet2SurfaceRadius,
   generatePlanetProps,
   getPlanetSurfaceRadius,
   localNorthToDir,
   normalizeTuple,
 } from './src/shared/planetMath.ts';
-import { generateCatMorphology } from './src/shared/catMorphology.ts';
+import { generateCatMorphology, pickUniqueGenderedName } from './src/shared/catMorphology.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -147,22 +150,6 @@ const FUR_PATTERNS: FurPattern[] = [
   'calico',
   'tuxedo',
   'solid',
-];
-
-const CAT_NAME_ROOTS = [
-  'Canela', 'Nube', 'Moka', 'Lila', 'Bruma', 'Taro', 'Sombra', 'Milo',
-  'Pelusa', 'Luna', 'Musgo', 'Miel', 'Avellana', 'Bambú', 'Niebla', 'Sol',
-  'Ámbar', 'Perla', 'Kira', 'Aura', 'Brisa', 'Estrella', 'Cielo', 'Gala',
-  'Siena', 'Rocío', 'Fresa', 'Olivo', 'Vainilla', 'Lucero', 'Cedro', 'Coral',
-  'Avena', 'Malva', 'Iris', 'Alma', 'Cacao', 'Castaña', 'Duna', 'Alba',
-  'Zafiro', 'Ópalo', 'Lyra', 'Menta', 'Seda', 'Pluma', 'Lluvia', 'Rubí',
-  'Alondra', 'Marfil', 'Néctar', 'Calma', 'Flor', 'Céfiro', 'Jazmín', 'Loto',
-];
-
-const CAT_NAME_EPITHETS = [
-  'Alba', 'Azul', 'Dorada', 'Miel', 'Brisa', 'Sol', 'Luna', 'Cielo',
-  'Perla', 'Seda', 'Coral', 'Flor', 'Calma', 'Rubí', 'Nieve', 'Lago',
-  'Prado', 'Viento', 'Rosa', 'Ámbar', 'Lyra', 'Iris',
 ];
 
 const CONTOUR_SHAPES: Array<CatVoiceDNA['contourShape']> = [
@@ -323,17 +310,17 @@ function generateUniqueCatDNA(playerId: string): CatDNA {
     const eyeBase = EYE_COLORS[Math.floor(rng() * EYE_COLORS.length)];
 
     const proportions = {
-      scale: Number(lerp(0.92, 1.12, rng()).toFixed(3)),
-      build: Number(lerp(0.80, 0.99, rng()).toFixed(3)),        // Slender to athletic, never bulky
-      torsoLength: Number(lerp(1.00, 1.20, rng()).toFixed(3)),  // Graceful feline frame
-      legLength: Number(lerp(0.98, 1.20, rng()).toFixed(3)),    // Balanced agile legs
-      tailLength: Number(lerp(1.08, 1.44, rng()).toFixed(3)),   // Always graceful full tail
-      tailThickness: Number(lerp(0.76, 1.14, rng()).toFixed(3)),// Sleek whip to plush plume
-      neckLength: Number(lerp(1.22, 1.54, rng()).toFixed(3)),   // Always clearly visible graceful neck
-      headScale: Number(lerp(0.91, 1.08, rng()).toFixed(3)),    // Harmonious feline head
-      earScale: Number(lerp(1.02, 1.26, rng()).toFixed(3)),     // Graceful alert lynx ears
-      earSpread: Number(lerp(0.90, 1.14, rng()).toFixed(3)),
-      muzzleWidth: Number(lerp(0.88, 1.10, rng()).toFixed(3)),
+      scale: Number(lerp(0.93, 1.11, rng()).toFixed(3)),
+      build: Number(lerp(0.78, 0.94, rng()).toFixed(3)),        // Always sleek & stylized, NEVER chunky/thick
+      torsoLength: Number(lerp(1.04, 1.24, rng()).toFixed(3)),  // Graceful feline frame
+      legLength: Number(lerp(1.02, 1.24, rng()).toFixed(3)),    // Poised agile legs
+      tailLength: Number(lerp(1.12, 1.48, rng()).toFixed(3)),   // Always flowing expressive tail
+      tailThickness: Number(lerp(0.72, 1.06, rng()).toFixed(3)),// Sleek whip to soft plume, never bulky
+      neckLength: Number(lerp(1.30, 1.62, rng()).toFixed(3)),   // Always clearly visible graceful neck
+      headScale: Number(lerp(0.90, 1.05, rng()).toFixed(3)),    // Refined stylized head
+      earScale: Number(lerp(1.04, 1.28, rng()).toFixed(3)),     // Graceful alert ears
+      earSpread: Number(lerp(0.90, 1.12, rng()).toFixed(3)),
+      muzzleWidth: Number(lerp(0.86, 1.06, rng()).toFixed(3)),
     };
 
     const patternSeed = Math.floor(rng() * 999999);
@@ -386,26 +373,8 @@ function generateUniqueCatDNA(playerId: string): CatDNA {
 
     if (usedHashes.has(signatureHash)) continue;
 
-    // Pick a unique, always-pretty cat name (never ugly numbers like "Menta 2")
-    const baseName = CAT_NAME_ROOTS[Math.floor(rng() * CAT_NAME_ROOTS.length)];
-    let name = baseName;
-    if (usedNames.has(name)) {
-      const startIdx = Math.floor(rng() * CAT_NAME_EPITHETS.length);
-      for (let e = 0; e < CAT_NAME_EPITHETS.length; e++) {
-        const ep = CAT_NAME_EPITHETS[(startIdx + e) % CAT_NAME_EPITHETS.length];
-        if (ep === baseName) continue;
-        const candidate = `${baseName} ${ep}`.slice(0, 18).trim();
-        if (!usedNames.has(candidate)) {
-          name = candidate;
-          break;
-        }
-      }
-      if (usedNames.has(name)) {
-        const otherRoot = CAT_NAME_ROOTS[(Math.floor(rng() * CAT_NAME_ROOTS.length) + 1) % CAT_NAME_ROOTS.length];
-        const candidate = `${baseName} ${otherRoot}`.slice(0, 18).trim();
-        if (!usedNames.has(candidate)) name = candidate;
-      }
-    }
+    // Pick a unique, invented temporary name (replaced with gendered unique name once on first gender selection)
+    const name = pickUniqueGenderedName('female', usedNames, seed);
 
     usedHashes.add(signatureHash);
     usedVoiceBuckets.add(bucket);
@@ -506,7 +475,8 @@ for (const sw of planetProps.swings) {
 }
 
 const SEESAW_MAX_ANGLE = 0.275; // ~15.8° touches rubber bumpers cleanly
-const SWING_MAX_ANGLE = 1.22;   // ~70° thrilling high swing arc
+const SWING_MAX_ANGLE = 1.48;   // ~85° exhilarating high swing arc
+const SWING_MAX_VEL = 4.65;
 
 // Initialize 10 authoritative open-top dark-pink hover-ships (6 passengers + 1 driver each)
 function buildBasisQuat(up: { x: number; y: number; z: number }, yaw: number): { x: number; y: number; z: number; w: number } {
@@ -814,12 +784,28 @@ async function startServer(): Promise<void> {
           worldData.players[cleanId] = record;
           flushSaveNow();
         } else {
-          // Ensure position is above terrain in case planet math was updated
-          const norm = normalizeTuple(record.position.x, record.position.y, record.position.z);
-          const minR = getPlanetSurfaceRadius(norm.x, norm.y, norm.z);
-          const curR = Math.hypot(record.position.x, record.position.y, record.position.z);
-          if (!Number.isFinite(curR) || curR < minR - 1 || curR > minR + 40) {
-            record.position = { x: norm.x * minR, y: norm.y * minR, z: norm.z * minR };
+          // Ensure position is above terrain on whichever planet the player saved on
+          const p2Dx = record.position.x - PLANET2_CENTER.x;
+          const p2Dy = record.position.y - PLANET2_CENTER.y;
+          const p2Dz = record.position.z - PLANET2_CENTER.z;
+          const distP2 = Math.hypot(p2Dx, p2Dy, p2Dz);
+          if (Number.isFinite(distP2) && distP2 < PLANET2_RADIUS + 200) {
+            const p2Norm = normalizeTuple(p2Dx, p2Dy, p2Dz);
+            const p2MinR = getPlanet2SurfaceRadius(p2Norm.x, p2Norm.y, p2Norm.z);
+            if (distP2 < p2MinR - 1 || distP2 > p2MinR + 120) {
+              record.position = {
+                x: PLANET2_CENTER.x + p2Norm.x * p2MinR,
+                y: PLANET2_CENTER.y + p2Norm.y * p2MinR,
+                z: PLANET2_CENTER.z + p2Norm.z * p2MinR,
+              };
+            }
+          } else {
+            const norm = normalizeTuple(record.position.x, record.position.y, record.position.z);
+            const minR = getPlanetSurfaceRadius(norm.x, norm.y, norm.z);
+            const curR = Math.hypot(record.position.x, record.position.y, record.position.z);
+            if (!Number.isFinite(curR) || curR < minR - 1 || curR > minR + 40) {
+              record.position = { x: norm.x * minR, y: norm.y * minR, z: norm.z * minR };
+            }
           }
           // Default legacy saved cats to female (current cat shape) while allowing one-time choice
           if (!record.dna.gender) record.dna.gender = 'female';
@@ -1083,8 +1069,26 @@ async function startServer(): Promise<void> {
           }
         }
       } else if (msg.type === 'player:select_gender') {
-        if (saved.dna.genderSelected) return; // Permanent choice once confirmed
+        if (saved.dna.genderSelected) return; // Permanent choice once confirmed on first entry
         if (msg.gender !== 'male' && msg.gender !== 'female') return;
+        const oldName = saved.dna.name;
+        const requestedPreserve =
+          typeof msg.preserveName === 'string' ? sanitizeCatName(msg.preserveName) : '';
+        let finalName: string;
+        if (requestedPreserve && requestedPreserve.length >= 1) {
+          finalName = requestedPreserve;
+        } else {
+          // Release temporary pre-gender name if no other cat owns it, then assign a unique gendered invented name
+          if (!Object.values(worldData.players).some((p) => p.playerId !== joinedPlayerId && p.dna.name === oldName)) {
+            usedNames.delete(oldName);
+          }
+          finalName = pickUniqueGenderedName(msg.gender, usedNames, saved.dna.seed ^ Date.now());
+        }
+        if (oldName !== finalName && !Object.values(worldData.players).some((p) => p.playerId !== joinedPlayerId && p.dna.name === oldName)) {
+          usedNames.delete(oldName);
+        }
+        usedNames.add(finalName);
+        saved.dna.name = finalName;
         saved.dna.gender = msg.gender;
         saved.dna.genderSelected = true;
         player.dna = saved.dna;
@@ -1380,7 +1384,7 @@ async function startServer(): Promise<void> {
         const chosenIdx = emptyIndices[Math.floor(Math.random() * emptyIndices.length)];
         const slotIdx = chosenIdx % 3;
         sw.seats[chosenIdx] = joinedPlayerId;
-        sw.angVels[chosenIdx] = Math.max(-3.75, Math.min(3.75, sw.angVels[chosenIdx] + 0.42)); // gentle welcome sway
+        sw.angVels[chosenIdx] = Math.max(-SWING_MAX_VEL, Math.min(SWING_MAX_VEL, sw.angVels[chosenIdx] + 0.65)); // gentle welcome sway
         broadcast({ type: 'playground:swing_updated', swing: sw });
         sendJson(ws, {
           type: 'playground:seat_result',
@@ -1394,12 +1398,18 @@ async function startServer(): Promise<void> {
         for (const sw of swings.values()) {
           const idx = sw.seats.indexOf(joinedPlayerId);
           if (idx === -1) continue;
-          const dir = Math.abs(sw.angVels[idx]) > 0.08
-            ? Math.sign(sw.angVels[idx])
-            : sw.angles[idx] <= 0
-              ? 1
-              : -1;
-          sw.angVels[idx] = Math.max(-3.75, Math.min(3.75, sw.angVels[idx] + dir * 0.82));
+          const ang = sw.angles[idx];
+          const vel = sw.angVels[idx];
+          let dir: number;
+          if (Math.abs(ang) > SWING_MAX_ANGLE * 0.82 && Math.sign(ang) === Math.sign(vel)) {
+            dir = -Math.sign(ang);
+          } else if (Math.abs(vel) > 0.08) {
+            dir = Math.sign(vel);
+          } else {
+            dir = ang <= 0 ? 1 : -1;
+          }
+          const speedBoost = 1.15;
+          sw.angVels[idx] = Math.max(-SWING_MAX_VEL, Math.min(SWING_MAX_VEL, vel + dir * speedBoost));
           broadcast({ type: 'playground:swing_updated', swing: sw });
           break;
         }
@@ -1544,17 +1554,17 @@ async function startServer(): Promise<void> {
           sw.angVels[i] = 0;
           continue;
         }
-        // Realistic damped pendulum (L ≈ 4.65m, gently slows down when not pumped!)
-        const acc = -5.6 * Math.sin(ang) - 0.34 * vel;
+        // Fluid damped pendulum with soft elastic apex turnaround
+        const acc = -6.4 * Math.sin(ang) - 0.16 * vel;
         const nextVel = vel + acc * playgroundDt;
         let nextAng = ang + nextVel * playgroundDt;
         let finalVel = nextVel;
         if (nextAng > SWING_MAX_ANGLE) {
           nextAng = SWING_MAX_ANGLE;
-          finalVel = -Math.abs(nextVel) * 0.25;
+          finalVel = -Math.max(0.35, Math.abs(nextVel) * 0.65);
         } else if (nextAng < -SWING_MAX_ANGLE) {
           nextAng = -SWING_MAX_ANGLE;
-          finalVel = Math.abs(nextVel) * 0.25;
+          finalVel = Math.max(0.35, Math.abs(nextVel) * 0.65);
         }
         if (Math.abs(nextAng - ang) > 0.002 || Math.abs(finalVel - vel) > 0.01) {
           dirty = true;

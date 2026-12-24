@@ -271,7 +271,7 @@ export type ClientToServerMessage =
     }
   | { type: 'player:meow'; pos: Vec3Tuple }
   | { type: 'player:chat'; text: string }
-  | { type: 'player:select_gender'; gender: CatGender }
+  | { type: 'player:select_gender'; gender: CatGender; preserveName?: string }
   | { type: 'player:rename'; name: string }
   | { type: 'player:request_roster' }
   | { type: 'combat:scratch'; dir: Vec3Tuple }

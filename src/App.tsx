@@ -7,6 +7,7 @@ import {
   CloudSun,
   Footprints,
   Heart,
+  Home,
   MessageCircle,
   Minus,
   Moon,
@@ -26,7 +27,7 @@ import {
   ArrowUp,
   Zap,
 } from 'lucide-react';
-import { PlanetGameEngine, type HudSnapshot } from './game/planetEngine';
+import { PlanetGameEngine, type HudSnapshot, type ShipSeatScreenPrompt } from './game/planetEngine';
 import type { CatTailStyle, EmoteType, FurPattern, SurfaceType } from './shared/types';
 
 const TAIL_LABELS: Record<CatTailStyle, string> = {
@@ -79,6 +80,7 @@ const INITIAL_HUD: HudSnapshot = {
   faintSecondsLeft: 0,
   soundEnabled: true,
   surface: 'dirt',
+  currentPlanet: 'main',
   ageText: '1 seg',
   lifeStageLabel: 'Adulto',
   growthScale: 1,
@@ -118,6 +120,7 @@ export default function App() {
   const joystickRef = useRef<HTMLDivElement | null>(null);
   const joystickStickRef = useRef<HTMLDivElement | null>(null);
   const joystickTouchIdRef = useRef<number | null>(null);
+  const seatBtnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [dockOpen, setDockOpen] = useState(true);
@@ -141,10 +144,33 @@ export default function App() {
       toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
     };
 
+    const handleShipSeatPrompts = (prompts: ShipSeatScreenPrompt[]) => {
+      const refs = seatBtnRefs.current;
+      const seen = new Set<number>();
+      for (const p of prompts) {
+        seen.add(p.seatIdx);
+        const btn = refs[p.seatIdx];
+        if (!btn) continue;
+        if (p.onScreen) {
+          btn.style.display = 'inline-flex';
+          btn.style.transform = `translate3d(${p.screenX.toFixed(1)}px, ${p.screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        } else {
+          btn.style.display = 'none';
+        }
+      }
+      for (const key in refs) {
+        const idx = Number(key);
+        if (!seen.has(idx) && refs[idx]) {
+          refs[idx]!.style.display = 'none';
+        }
+      }
+    };
+
     const engine = new PlanetGameEngine(
       el,
       (snapshot) => setHud(snapshot),
       showToast,
+      handleShipSeatPrompts,
     );
     engineRef.current = engine;
 
@@ -253,6 +279,44 @@ export default function App() {
         className="absolute inset-0 cursor-grab active:cursor-grabbing"
       />
 
+      {/* Floating 3D-projected per-seat buttons (Subir / Conducir) on unoccupied ship seats */}
+      {hud.playgroundUI.nearbyShip &&
+        hud.playgroundUI.nearbyShip.availableSeats.length > 0 &&
+        !hud.playgroundUI.ridingShip &&
+        !hud.playgroundUI.ridingSeesaw &&
+        !hud.playgroundUI.ridingSwing &&
+        !hud.playgroundUI.isSliding &&
+        !hud.isClimbingTree &&
+        !hud.isFainted && (
+          <div className="fixed inset-0 pointer-events-none z-15 overflow-hidden">
+            {hud.playgroundUI.nearbyShip.availableSeats.map((seat) => {
+              const shipId = hud.playgroundUI.nearbyShip!.id;
+              return (
+                <button
+                  key={`${shipId}-${seat.seatIdx}`}
+                  ref={(node) => {
+                    seatBtnRefs.current[seat.seatIdx] = node;
+                  }}
+                  type="button"
+                  onClick={() => engineRef.current?.sitShipSeat(seat.seatIdx, shipId)}
+                  style={{ display: 'none', left: 0, top: 0 }}
+                  className={`pointer-events-auto fixed items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg whitespace-nowrap cursor-pointer transition-colors ${
+                    seat.isDriver
+                      ? seat.isClosest
+                        ? 'bg-rose-700/95 hover:bg-rose-600 border border-amber-200/85 ring-2 ring-amber-300/45'
+                        : 'bg-rose-800/90 hover:bg-rose-700 border border-amber-200/55'
+                      : seat.isClosest
+                        ? 'bg-pink-700/95 hover:bg-pink-600 border border-pink-100/90 ring-2 ring-pink-300/45'
+                        : 'bg-pink-900/90 hover:bg-pink-700 border border-pink-300/45'
+                  }`}
+                >
+                  {seat.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
       {/* Top HUD Bar — Minimal, unboxed metadata, unobstructed viewport */}
       <header className="absolute top-3 left-3 right-3 flex items-center justify-between gap-3 pointer-events-none z-10">
         <div className="hud-surface px-4 py-2 rounded-2xl pointer-events-auto shadow-lg">
@@ -327,6 +391,26 @@ export default function App() {
               <Plus className="w-4 h-4" />
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.travelToSolis()}
+            title={hud.currentPlanet === 'ember' ? 'Volver a Planeta Gatuno' : 'Viajar a Solis'}
+            className="hud-surface hover:bg-white/20 px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Sun className={`w-3.5 h-3.5 shrink-0 ${hud.currentPlanet === 'ember' ? 'text-sky-200' : 'text-amber-300'}`} />
+            <span>{hud.currentPlanet === 'ember' ? 'Volver a Gatuno' : 'Ir a Solis'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => engineRef.current?.returnToSpawn()}
+            title="Volver al inicio"
+            className="hud-surface hover:bg-white/20 px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Home className="w-3.5 h-3.5 text-rose-200 shrink-0" />
+            <span>Volver al inicio</span>
+          </button>
 
           <button
             type="button"
@@ -554,8 +638,15 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  onClick={() => engineRef.current?.pumpSwing()}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-pink-600/90 hover:bg-pink-500 text-white shadow-xl transition-colors whitespace-nowrap cursor-pointer"
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    engineRef.current?.setSwingPumpHeld(true);
+                  }}
+                  onPointerUp={() => engineRef.current?.setSwingPumpHeld(false)}
+                  onPointerCancel={() => engineRef.current?.setSwingPumpHeld(false)}
+                  onPointerLeave={() => engineRef.current?.setSwingPumpHeld(false)}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-pink-600/95 hover:bg-pink-500 active:bg-pink-400 active:scale-95 text-white border border-pink-200/45 shadow-xl transition-all whitespace-nowrap select-none touch-none cursor-pointer"
                 >
                   Columpiar
                 </button>

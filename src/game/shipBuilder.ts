@@ -28,6 +28,7 @@ export const SHIP_SEAT_LOCAL_COORDS: ReadonlyArray<{ x: number; y: number; z: nu
 export interface ShipSharedTextures {
   metalPbr: PlaygroundPBRSet;
   deckPbr: PlaygroundPBRSet;
+  seatPbr: PlaygroundPBRSet;
   contactShadowTex: THREE.CanvasTexture;
 }
 
@@ -56,19 +57,20 @@ export function buildDarkPinkShipModel(
     return res;
   };
 
-  // Glossy realistic metallic dark-pink paint reflecting Sun & Moon!
+  // Glossy realistic metallic dark-pink paint reflecting Sun, Moon & sky!
   const hullMat = track(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(spec.baseColor),
       map: shared.metalPbr.map,
       bumpMap: shared.metalPbr.bumpMap,
-      bumpScale: 0.02,
+      bumpScale: 0.025,
       roughnessMap: shared.metalPbr.roughnessMap,
-      metalness: 0.76,
-      roughness: 0.24,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: 1.35,
+      metalness: 0.82,
+      roughness: 0.19,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      reflectivity: 1.0,
+      envMapIntensity: 1.65,
     }),
   );
 
@@ -78,11 +80,12 @@ export function buildDarkPinkShipModel(
       color: new THREE.Color(spec.accentColor),
       map: shared.metalPbr.map,
       roughnessMap: shared.metalPbr.roughnessMap,
-      metalness: 0.68,
-      roughness: 0.28,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.16,
-      envMapIntensity: 1.25,
+      metalness: 0.74,
+      roughness: 0.22,
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.11,
+      reflectivity: 1.0,
+      envMapIntensity: 1.5,
     }),
   );
 
@@ -90,38 +93,47 @@ export function buildDarkPinkShipModel(
   const trimMat = track(
     new THREE.MeshStandardMaterial({
       color: new THREE.Color(spec.trimColor),
-      metalness: 0.88,
-      roughness: 0.22,
-      envMapIntensity: 1.3,
+      metalness: 0.92,
+      roughness: 0.18,
+      envMapIntensity: 1.45,
     }),
   );
 
-  // Ribbed dark non-slip open deck flooring
+  // Detailed brushed non-slip open deck flooring with diamond treads & rivets
   const deckMat = track(
     new THREE.MeshStandardMaterial({
       map: shared.deckPbr.map,
       bumpMap: shared.deckPbr.bumpMap,
-      bumpScale: 0.03,
+      bumpScale: 0.055,
       roughnessMap: shared.deckPbr.roughnessMap,
-      metalness: 0.28,
-      roughness: 0.58,
+      metalness: 0.36,
+      roughness: 0.56,
+      envMapIntensity: 1.15,
     }),
   );
 
-  // Plush quilted velvet-leather seats (high roughness contrast against shiny metal hull!)
+  // Luxury quilted diamond-stitched upholstery seats (crisp contrast against metallic hull!)
   const seatMat = track(
     new THREE.MeshStandardMaterial({
       color: new THREE.Color(spec.seatColor),
-      roughness: 0.78,
+      map: shared.seatPbr.map,
+      bumpMap: shared.seatPbr.bumpMap,
+      bumpScale: 0.048,
+      roughnessMap: shared.seatPbr.roughnessMap,
+      roughness: 0.72,
       metalness: 0.08,
     }),
   );
 
   const driverSeatMat = track(
     new THREE.MeshStandardMaterial({
-      color: new THREE.Color(spec.accentColor).multiplyScalar(0.72),
-      roughness: 0.68,
-      metalness: 0.12,
+      color: new THREE.Color(spec.accentColor).multiplyScalar(0.82),
+      map: shared.seatPbr.map,
+      bumpMap: shared.seatPbr.bumpMap,
+      bumpScale: 0.052,
+      roughnessMap: shared.seatPbr.roughnessMap,
+      roughness: 0.62,
+      metalness: 0.14,
     }),
   );
 
@@ -130,10 +142,12 @@ export function buildDarkPinkShipModel(
       color: new THREE.Color('#ffd6ea'),
       transparent: true,
       opacity: 0.34,
-      roughness: 0.08,
-      metalness: 0.1,
+      roughness: 0.06,
+      metalness: 0.12,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
+      clearcoatRoughness: 0.04,
+      reflectivity: 1.0,
+      envMapIntensity: 1.6,
       side: THREE.DoubleSide,
     }),
   );

@@ -571,56 +571,75 @@ export function buildUniqueCatRig(
     tailSet.bumpMap,
   ];
 
-  const furMat = new THREE.MeshStandardMaterial({
+  const primarySheen = new THREE.Color(c.secondary).lerp(new THREE.Color(c.primary), 0.35).lerp(new THREE.Color('#fff4e4'), 0.28);
+  const furMat = new THREE.MeshPhysicalMaterial({
     map: furSet.map,
     bumpMap: furSet.bumpMap,
-    bumpScale: 0.032,
+    bumpScale: 0.044,
     roughnessMap: furSet.roughnessMap,
-    roughness: 1.0,
-    metalness: 0.02,
+    roughness: 0.96,
+    metalness: 0.0,
+    sheen: 0.42,
+    sheenRoughness: 0.68,
+    sheenColor: primarySheen,
   });
-  const faceMat = new THREE.MeshStandardMaterial({
+  const faceMat = new THREE.MeshPhysicalMaterial({
     map: faceSet.map,
     bumpMap: faceSet.bumpMap,
-    bumpScale: 0.024,
-    roughness: 0.80,
-    metalness: 0.02,
+    bumpScale: 0.032,
+    roughness: 0.84,
+    metalness: 0.0,
+    sheen: 0.36,
+    sheenRoughness: 0.72,
+    sheenColor: primarySheen,
   });
-  const tailMat = new THREE.MeshStandardMaterial({
+  const tailMat = new THREE.MeshPhysicalMaterial({
     map: tailSet.map,
     bumpMap: tailSet.bumpMap,
-    bumpScale: 0.028,
-    roughness: 0.82,
-    metalness: 0.02,
+    bumpScale: 0.038,
+    roughness: 0.86,
+    metalness: 0.0,
+    sheen: 0.40,
+    sheenRoughness: 0.68,
+    sheenColor: primarySheen,
   });
-  const bellyMat = new THREE.MeshStandardMaterial({
+  const bellyMat = new THREE.MeshPhysicalMaterial({
     color: c.secondary,
-    roughness: 0.84,
-    metalness: 0.01,
+    roughness: 0.88,
+    metalness: 0.0,
+    sheen: 0.38,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color('#fff8ee'),
   });
-  const markingMat = new THREE.MeshStandardMaterial({
+  const markingMat = new THREE.MeshPhysicalMaterial({
     color: c.marking,
-    roughness: 0.82,
-    metalness: 0.02,
+    roughness: 0.86,
+    metalness: 0.0,
+    sheen: 0.30,
+    sheenRoughness: 0.74,
+    sheenColor: primarySheen,
   });
   // Slightly darker charcoal-brown outer ear shell/tip
   const earOuterColor = new THREE.Color(c.primary).lerp(new THREE.Color(c.marking), 0.38);
-  const earOuterMat = new THREE.MeshStandardMaterial({
+  const earOuterMat = new THREE.MeshPhysicalMaterial({
     color: earOuterColor,
-    roughness: 0.80,
-    metalness: 0.02,
+    roughness: 0.84,
+    metalness: 0.0,
+    sheen: 0.32,
+    sheenRoughness: 0.72,
+    sheenColor: primarySheen,
     side: THREE.DoubleSide,
   });
   const innerEarMat = new THREE.MeshStandardMaterial({
     color: c.innerEar,
-    roughness: 0.76,
-    metalness: 0.01,
+    roughness: 0.78,
+    metalness: 0.0,
     side: THREE.DoubleSide,
   });
   const earTuftColor = new THREE.Color(c.secondary).lerp(new THREE.Color('#f7efe2'), 0.45);
   const innerTuftMat = new THREE.MeshStandardMaterial({
     color: earTuftColor,
-    roughness: 0.82,
+    roughness: 0.84,
     side: THREE.DoubleSide,
   });
   const darkRimMat = new THREE.MeshStandardMaterial({
@@ -630,8 +649,8 @@ export function buildUniqueCatRig(
   });
   const noseMat = new THREE.MeshStandardMaterial({
     color: c.nose,
-    roughness: 0.34,
-    metalness: 0.06,
+    roughness: 0.32,
+    metalness: 0.05,
   });
   const scleraMat = new THREE.MeshStandardMaterial({
     color: 0xf4f0e8,
@@ -653,14 +672,17 @@ export function buildUniqueCatRig(
   const whiskerMat = new THREE.MeshStandardMaterial({ color: 0xf7f2e8, roughness: 0.35 });
   const eyelidMat = new THREE.MeshStandardMaterial({
     color: earOuterColor,
-    roughness: 0.78,
-    metalness: 0.02,
+    roughness: 0.80,
+    metalness: 0.0,
   });
   const throatColor = new THREE.Color(c.secondary).lerp(new THREE.Color(c.primary), 0.25);
-  const throatMat = new THREE.MeshStandardMaterial({
+  const throatMat = new THREE.MeshPhysicalMaterial({
     color: throatColor,
-    roughness: 0.84,
-    metalness: 0.01,
+    roughness: 0.88,
+    metalness: 0.0,
+    sheen: 0.38,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color('#fff5e8'),
   });
 
   const root = new THREE.Group();
@@ -1015,12 +1037,14 @@ export function buildUniqueCatRig(
     const outerGeo = createConcaveEarGeometry(earW, earH, earD, false, earTipRound);
     const outerMesh = new THREE.Mesh(outerGeo, earOuterMat);
     outerMesh.castShadow = true;
+    outerMesh.receiveShadow = true;
     earPivot.add(outerMesh);
 
     // Subtle soft rounded inner concave pink-beige pinna
     const innerGeo = createConcaveEarGeometry(earW, earH, earD, true, earTipRound);
     const innerMesh = new THREE.Mesh(innerGeo, innerEarMat);
     innerMesh.position.z = 0.008;
+    innerMesh.receiveShadow = true;
     earPivot.add(innerMesh);
 
     // Delicate pale inner ear fur tufts fanning gently across lower inner edge
@@ -1117,6 +1141,7 @@ export function buildUniqueCatRig(
       const upperMesh = new THREE.Mesh(upperGeo, legColorMat);
       upperMesh.position.y = -upperLegLen * 0.44;
       upperMesh.castShadow = true;
+      upperMesh.receiveShadow = true;
       upperPivot.add(upperMesh);
     } else {
       // Muscular rounded feline hind thigh / haunch (signature wildcat profile!)
@@ -1126,6 +1151,7 @@ export function buildUniqueCatRig(
       thighMesh.position.set(cfg.isLeft ? -0.02 : 0.02, -upperLegLen * 0.24, -0.04);
       thighMesh.rotation.x = 0.28;
       thighMesh.castShadow = true;
+      thighMesh.receiveShadow = true;
       upperPivot.add(thighMesh);
 
       // Tapered gaskin sweeping toward the hock joint
@@ -1136,6 +1162,7 @@ export function buildUniqueCatRig(
       gaskin.position.set(0, -upperLegLen * 0.50, -0.04);
       gaskin.rotation.x = -0.16;
       gaskin.castShadow = true;
+      gaskin.receiveShadow = true;
       upperPivot.add(gaskin);
     }
 
@@ -1150,6 +1177,7 @@ export function buildUniqueCatRig(
     const lowerMesh = new THREE.Mesh(lowerGeo, legColorMat);
     lowerMesh.position.y = -lowerLegLen * 0.42;
     lowerMesh.castShadow = true;
+    lowerMesh.receiveShadow = true;
     lowerPivot.add(lowerMesh);
 
     // Sculpted feline paw with 4 distinct rounded toe lobes
@@ -1160,6 +1188,7 @@ export function buildUniqueCatRig(
     metacarpalGeo.scale(1.02, 0.58, 1.12);
     const pawMain = new THREE.Mesh(metacarpalGeo, pawMat);
     pawMain.castShadow = true;
+    pawMain.receiveShadow = true;
     pawGroup.add(pawMain);
 
     const toeGeo = new THREE.SphereGeometry(pawRadius * 0.42, 8, 6);
@@ -1171,6 +1200,7 @@ export function buildUniqueCatRig(
       const toe = new THREE.Mesh(toeGeo, pawMat);
       toe.position.set(ox, -pawRadius * 0.14, oz);
       toe.castShadow = true;
+      toe.receiveShadow = true;
       pawGroup.add(toe);
     }
 
@@ -1229,10 +1259,13 @@ export function buildUniqueCatRig(
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.y = len * 0.5;
     mesh.castShadow = true;
+    mesh.receiveShadow = true;
     grp.add(mesh);
 
     const joint = new THREE.Mesh(new THREE.SphereGeometry(Math.max(rTop, rBot * 0.92), 10, 8), mat);
     joint.position.y = len;
+    joint.castShadow = true;
+    joint.receiveShadow = true;
     grp.add(joint);
     return grp;
   };
@@ -1267,21 +1300,21 @@ export function buildUniqueCatRig(
   }
   tailSeg3.add(tailSeg4);
 
-  // --- Soft Grounding Contact Shadow ---
+  // --- Contact shadow blob disabled: cats cast real directional shadows from Sun & Moon ---
   const shadowGeo = new THREE.PlaneGeometry(torsoRadius * 4.2 * effScale, torsoBodyLen * 1.95 * effScale);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowMat = new THREE.MeshBasicMaterial({
     map: contactShadowTex,
     transparent: true,
     depthWrite: false,
-    opacity: 0.58,
+    opacity: 0,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
   const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
   contactShadow.position.y = 0.04;
-  root.add(contactShadow);
+  contactShadow.visible = false;
 
   // --- Nametag & Chat Bubble (visible on ALL cats including your own!) ---
   void isLocalPlayer;
@@ -1528,13 +1561,37 @@ export function updateCatAnimation(rig: CatRig, input: CatPoseInput): void {
   const p = rig.dna.proportions;
   const s = rig.animState;
 
+  // Unique graceful animation personality per cat:
+  // - "Solene" has her own permanent, distinct, poised ballet-graceful signature style.
+  // - Cats after the first (rig.dna.morphology) derive permanent unique traits from their DNA seed.
+  // - The first cat (!rig.dna.morphology) has its own distinct, permanent, poised feline signature style.
+  const isSolene = rig.dna.name.trim().toLowerCase() === 'solene';
+  const hasUniqueStyle = Boolean(rig.dna.morphology);
+  const seedHash = hasUniqueStyle ? Math.imul(rig.dna.seed ^ 0x45d9f3b, 0x45d9f3b) >>> 0 : 0;
+  const trait = (shift: number): number =>
+    hasUniqueStyle ? (((seedHash >>> shift) & 0xff) / 255) : 0.5;
+  const earStylePhase = isSolene ? 1.32 : hasUniqueStyle ? trait(0) * Math.PI * 2 : 0.85;
+  const earSwivelAmp = isSolene ? 0.044 : hasUniqueStyle ? 0.02 + trait(4) * 0.045 : 0.038;
+  const earRunTuck = isSolene ? -0.105 : hasUniqueStyle ? -0.10 - trait(8) * 0.14 : -0.13;
+  const earTwitchSpeed = isSolene ? 36 : hasUniqueStyle ? 30 + trait(12) * 20 : 32;
+  const earRestXBias = isSolene ? 0.062 : hasUniqueStyle ? 0 : 0.045;
+  const restEyelid = isSolene ? 0.048 : hasUniqueStyle ? 0.02 + trait(16) * 0.06 : 0.068;
+  const gaitTempoScale = isSolene ? 0.90 : hasUniqueStyle ? 0.92 + trait(20) * 0.18 : 0.93;
+  const gallopStyle = isSolene ? 0.16 : hasUniqueStyle ? trait(24) : 0.22; // 0 = sleek glide, 1 = lively bound
+  const runLeanAmt = isSolene ? 0.148 : hasUniqueStyle ? 0.08 + (1 - gallopStyle) * 0.055 : 0.135;
+  const tailCarriageShift = isSolene ? 0.23 : hasUniqueStyle ? (trait(2) - 0.5) * 0.28 : 0.17;
+  const tailWaveLag = isSolene ? 0.92 : hasUniqueStyle ? 0.52 + trait(6) * 0.36 : 0.86;
+  const tailCurlRunBias = isSolene ? 0.16 : hasUniqueStyle ? (trait(10) - 0.45) * 0.22 : 0.13;
+  const walkStrideGrace = isSolene ? 0.47 : hasUniqueStyle ? 0.41 + trait(22) * 0.07 : 0.45;
+  const bounceDampFirst = isSolene ? 0.82 : hasUniqueStyle ? 1.0 : 0.88;
+
   // --- 1. Unique Eye Blinking ---
   s.blinkTimer -= delta;
   if (s.blinkTimer <= 0 && s.blinkProgress === 0) {
     s.blinkProgress = 0.001;
     s.isDoubleBlink = Math.random() < a.doubleBlinkChance;
   }
-  let eyelidClose = 0.04;
+  let eyelidClose = restEyelid;
   if (s.blinkProgress > 0) {
     const totalDur = s.isDoubleBlink ? a.blinkDurationSec * 2.25 : a.blinkDurationSec;
     s.blinkProgress += delta;
@@ -1594,34 +1651,38 @@ export function updateCatAnimation(rig: CatRig, input: CatPoseInput): void {
     s.earTwitchTarget = pick < 0.42 ? -1 : pick < 0.84 ? 1 : 0;
   }
   s.earTwitchEnergy = THREE.MathUtils.damp(s.earTwitchEnergy, 0, 12, delta);
-  const twitchOsc = Math.sin(elapsed * 42) * s.earTwitchEnergy * 0.28;
+  const twitchOsc = Math.sin(elapsed * earTwitchSpeed) * s.earTwitchEnergy * 0.26;
   const leftRestZ = rig.earLeftPivot.userData.restZ as number;
   const rightRestZ = rig.earRightPivot.userData.restZ as number;
   const earRestX = (rig.earLeftPivot.userData.restX as number) || 0.08;
   const angryFlat = s.angryTimer > 0 ? 1 : 0;
+  const earIdleWaveL = Math.sin(elapsed * (0.62 + trait(14) * 0.48) + earStylePhase) * earSwivelAmp;
+  const earIdleWaveR = Math.cos(elapsed * (0.58 + trait(18) * 0.46) + earStylePhase * 0.8) * earSwivelAmp;
   rig.earLeftPivot.rotation.z =
     leftRestZ +
     (s.earTwitchTarget <= 0 ? twitchOsc : 0) +
-    Math.sin(elapsed * 0.7 + a.tailPhaseOffset) * 0.028 +
+    earIdleWaveL +
     (angryFlat ? 0.52 : 0) +
     (input.isFainted ? 0.34 : 0) -
     (isNormalMeow ? 0.09 * meowEnv : 0);
   rig.earRightPivot.rotation.z =
     rightRestZ -
     (s.earTwitchTarget >= 0 ? twitchOsc : 0) -
-    Math.cos(elapsed * 0.65 + a.tailPhaseOffset) * 0.028 -
+    earIdleWaveR -
     (angryFlat ? 0.52 : 0) -
     (input.isFainted ? 0.34 : 0) +
     (isNormalMeow ? 0.09 * meowEnv : 0);
   rig.earLeftPivot.rotation.x =
     earRestX +
-    (isRunning ? -0.18 : 0) +
+    earRestXBias +
+    (isRunning ? earRunTuck : Math.sin(elapsed * (hasUniqueStyle ? 0.85 : 0.68) + earStylePhase) * 0.026) +
     (emote === 'sleep' || input.isFainted ? 0.24 : 0) +
     (angryFlat ? -0.45 : 0) +
     (isNormalMeow ? 0.20 * meowEnv : 0);
   rig.earRightPivot.rotation.x =
     earRestX +
-    (isRunning ? -0.18 : 0) +
+    earRestXBias +
+    (isRunning ? earRunTuck : Math.cos(elapsed * (hasUniqueStyle ? 0.80 : 0.64) + earStylePhase) * 0.026) +
     (emote === 'sleep' || input.isFainted ? 0.24 : 0) +
     (angryFlat ? -0.45 : 0) +
     (isNormalMeow ? 0.20 * meowEnv : 0);
@@ -1889,28 +1950,30 @@ export function updateCatAnimation(rig: CatRig, input: CatPoseInput): void {
     rig.tailSegments[2].rotation.x = THREE.MathUtils.damp(rig.tailSegments[2].rotation.x, 0.06, 6, delta);
     rig.tailSegments[3].rotation.x = THREE.MathUtils.damp(rig.tailSegments[3].rotation.x, 0.14, 6, delta);
   } else if (movingAmount > 0.04) {
-    const freq = isRunning ? 1.55 : 1.75;
+    const freq = (isRunning ? 1.55 : 1.75) * gaitTempoScale;
     s.gaitPhase += delta * (horizontalSpeed * freq + 1.5);
 
-    const amp = (isRunning ? 0.72 : 0.44) * (0.4 + movingAmount * 0.6);
-    const bounce = Math.abs(Math.sin(s.gaitPhase)) * (isRunning ? 0.16 : 0.055) * movingAmount * a.gaitBounceFactor;
+    const amp = (isRunning ? 0.68 + gallopStyle * 0.10 : walkStrideGrace) * (0.4 + movingAmount * 0.6);
+    const bounce = Math.abs(Math.sin(s.gaitPhase)) * (isRunning ? 0.13 + gallopStyle * 0.05 : 0.048 + trait(22) * 0.015) * movingAmount * a.gaitBounceFactor * bounceDampFirst;
     rig.torsoMesh.position.y = THREE.MathUtils.damp(rig.torsoMesh.position.y, torsoBaseY + bounce, 14, delta);
 
     if (isRunning) {
+      const pairOffset = 0.32 + gallopStyle * 0.30; // sleek glide vs lively feline bound
+      const hindOffset = Math.PI * (0.78 + trait(26) * 0.14);
       const frontL = Math.sin(s.gaitPhase);
-      const frontR = Math.sin(s.gaitPhase + 0.45);
-      const backL = Math.sin(s.gaitPhase + Math.PI * 0.85);
-      const backR = Math.sin(s.gaitPhase + Math.PI * 0.85 + 0.45);
+      const frontR = Math.sin(s.gaitPhase + pairOffset);
+      const backL = Math.sin(s.gaitPhase + hindOffset);
+      const backR = Math.sin(s.gaitPhase + hindOffset + pairOffset);
       const phases = [frontL, frontR, backL, backR];
 
-      rig.torsoMesh.rotation.x = Math.sin(s.gaitPhase) * 0.11 * movingAmount;
+      rig.torsoMesh.rotation.x = Math.sin(s.gaitPhase) * runLeanAmt * movingAmount;
 
       rig.legs.forEach((leg, i) => {
         const ph = phases[i];
         leg.upperPivot.rotation.x = leg.upperRestX + ph * amp;
         leg.lowerPivot.rotation.x =
           leg.lowerRestX +
-          Math.max(0, -Math.cos(s.gaitPhase + (i >= 2 ? 2.6 : 0))) * (leg.isFront ? 0.82 : -0.44) * movingAmount;
+          Math.max(0, -Math.cos(s.gaitPhase + (i >= 2 ? 2.6 : 0))) * (leg.isFront ? 0.78 : -0.42) * movingAmount;
       });
 
       if (s.prevSinFront <= 0 && frontL > 0 && input.onPawStep) input.onPawStep(true);
@@ -1918,17 +1981,18 @@ export function updateCatAnimation(rig: CatRig, input: CatPoseInput): void {
       s.prevSinFront = frontL;
       s.prevSinBack = backL;
     } else {
+      const walkLag = 0.08 + trait(28) * 0.12;
       const dA = Math.sin(s.gaitPhase);
       const dB = Math.sin(s.gaitPhase + Math.PI);
-      const phases = [dA, dB, dB, dA];
+      const phases = [dA, dB, Math.sin(s.gaitPhase + Math.PI + walkLag), Math.sin(s.gaitPhase + walkLag)];
 
-      rig.torsoMesh.rotation.x = Math.sin(s.gaitPhase * 2) * 0.028 * movingAmount;
+      rig.torsoMesh.rotation.x = Math.sin(s.gaitPhase * 2) * (0.02 + trait(26) * 0.016) * movingAmount;
 
       rig.legs.forEach((leg, i) => {
         const ph = phases[i];
         leg.upperPivot.rotation.x = leg.upperRestX + ph * amp;
         const lift = Math.max(0, Math.cos(s.gaitPhase + (i === 0 || i === 3 ? 0 : Math.PI)));
-        leg.lowerPivot.rotation.x = leg.lowerRestX + (leg.isFront ? 0.52 : -0.34) * lift * movingAmount;
+        leg.lowerPivot.rotation.x = leg.lowerRestX + (leg.isFront ? 0.50 : -0.32) * lift * movingAmount;
       });
 
       if (s.prevSinFront <= 0 && dA > 0 && input.onPawStep) input.onPawStep(true);
@@ -1980,44 +2044,50 @@ export function updateCatAnimation(rig: CatRig, input: CatPoseInput): void {
   );
   rig.headPivot.rotation.z = THREE.MathUtils.damp(
     rig.headPivot.rotation.z,
-    a.headTiltHabit + meowHeadTilt + Math.sin(elapsed * 0.55 + a.tailPhaseOffset) * 0.04,
+    a.headTiltHabit + meowHeadTilt + Math.sin(elapsed * (hasUniqueStyle ? 0.55 : 0.42) + a.tailPhaseOffset) * (hasUniqueStyle ? 0.04 : 0.032),
     8,
     delta,
   );
   rig.headPivot.rotation.y = THREE.MathUtils.damp(
     rig.headPivot.rotation.y,
-    emote === 'purr' ? Math.sin(elapsed * 5) * 0.18 : Math.sin(elapsed * 0.42 + a.tailPhaseOffset * 1.3) * 0.085,
-    4,
+    emote === 'purr'
+      ? Math.sin(elapsed * 5) * 0.18
+      : Math.sin(elapsed * (hasUniqueStyle ? 0.42 : 0.31) + a.tailPhaseOffset * 1.3) * (hasUniqueStyle ? 0.085 : 0.105),
+    hasUniqueStyle ? 4 : 3.2,
     delta,
   );
 
-  // --- 7. Long Flowing 4-Segment Ringed S-Wave Tail ---
+  // --- 7. Long Flowing 4-Segment Ringed S-Wave Tail (Unique poise & wave per cat) ---
   if (isGrounded) {
-    const tFreq = a.tailSwaySpeed * (isRunning ? 1.55 : isNormalMeow ? 1.45 : 1.0);
-    const tAmp = a.tailSwayAmp * (emote === 'purr' ? 1.42 : isNormalMeow ? 1.28 : isRunning ? 0.68 : 0.96);
+    const tFreq = a.tailSwaySpeed * (isRunning ? 1.50 : isNormalMeow ? 1.42 : 1.0);
+    const tAmp = a.tailSwayAmp * (emote === 'purr' ? 1.38 : isNormalMeow ? 1.24 : isRunning ? 0.64 : 0.94);
     const w1 = Math.sin(elapsed * tFreq + a.tailPhaseOffset);
-    const w2 = Math.sin(elapsed * tFreq - 0.70 + a.tailPhaseOffset);
-    const w3 = Math.sin(elapsed * tFreq - 1.40 + a.tailPhaseOffset);
-    const w4 = Math.sin(elapsed * tFreq - 2.10 + a.tailPhaseOffset);
+    const w2 = Math.sin(elapsed * tFreq - tailWaveLag + a.tailPhaseOffset);
+    const w3 = Math.sin(elapsed * tFreq - tailWaveLag * 2.0 + a.tailPhaseOffset);
+    const w4 = Math.sin(elapsed * tFreq - tailWaveLag * 3.0 + a.tailPhaseOffset);
 
-    const baseLift = (isRunning ? s.tailRestLift - 0.34 : s.tailRestLift) - (isNormalMeow ? meowEnv * 0.38 : 0);
+    const baseLift =
+      (isRunning ? s.tailRestLift - 0.34 : s.tailRestLift) +
+      tailCarriageShift -
+      (isNormalMeow ? meowEnv * 0.38 : 0);
+    const runCurl = isRunning ? tailCurlRunBias : 0;
     rig.tailSegments[0].rotation.set(
       THREE.MathUtils.damp(rig.tailSegments[0].rotation.x, baseLift, 8, delta),
       w1 * tAmp,
       w1 * tAmp * 0.42,
     );
     rig.tailSegments[1].rotation.set(
-      THREE.MathUtils.damp(rig.tailSegments[1].rotation.x, a.tailCurl * 0.34 - 0.08 + s.tailBaseCurlX * 0.6, 6, delta),
+      THREE.MathUtils.damp(rig.tailSegments[1].rotation.x, a.tailCurl * 0.34 - 0.08 + s.tailBaseCurlX * 0.6 + runCurl * 0.5, 6, delta),
       w2 * tAmp * 0.85,
       w2 * tAmp * 0.34,
     );
     rig.tailSegments[2].rotation.set(
-      THREE.MathUtils.damp(rig.tailSegments[2].rotation.x, a.tailCurl * 0.48 + 0.10 + s.tailBaseCurlX * 0.8, 6, delta),
+      THREE.MathUtils.damp(rig.tailSegments[2].rotation.x, a.tailCurl * 0.48 + 0.10 + s.tailBaseCurlX * 0.8 + runCurl * 0.8, 6, delta),
       w3 * tAmp * 0.92,
       w3 * tAmp * 0.28,
     );
     rig.tailSegments[3].rotation.set(
-      THREE.MathUtils.damp(rig.tailSegments[3].rotation.x, a.tailCurl * 0.54 + 0.14 + s.tailBaseCurlX, 6, delta),
+      THREE.MathUtils.damp(rig.tailSegments[3].rotation.x, a.tailCurl * 0.54 + 0.14 + s.tailBaseCurlX + runCurl, 6, delta),
       w4 * tAmp * 0.98,
       w4 * tAmp * 0.22,
     );
