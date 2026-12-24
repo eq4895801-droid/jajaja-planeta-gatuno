@@ -1,0 +1,1921 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Gatos Rosa 3D - Multijugador Online</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+            background-color: #fbcfe8;
+            touch-action: none;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+        .glass-panel {
+            background: rgba(255, 240, 246, 0.88);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 2px solid rgba(244, 114, 182, 0.4);
+        }
+        .pink-btn {
+            background: linear-gradient(135deg, #f472b6 0%, #ec4899 100%);
+            box-shadow: 0 4px 14px rgba(236, 72, 153, 0.4);
+            transition: all 0.2s ease;
+        }
+        .pink-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(236, 72, 153, 0.6);
+        }
+        .pink-btn:active {
+            transform: translateY(1px);
+        }
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(253, 242, 248, 0.5);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #f472b6;
+            border-radius: 10px;
+        }
+        .chat-bubble {
+            animation: fadeIn 0.3s ease-out forwards;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        #toast-notification {
+            transition: transform 0.3s ease-out, opacity 0.3s ease-out;
+        }
+        .pulse-pink {
+            animation: pulseGlow 2s infinite;
+        }
+        @keyframes pulseGlow {
+            0%, 100% { box-shadow: 0 0 15px rgba(244, 114, 182, 0.6); }
+            50% { box-shadow: 0 0 25px rgba(236, 72, 153, 0.9); }
+        }
+    </style>
+</head>
+<body class="relative min-h-screen overflow-hidden text-pink-900 select-none">
+
+<div id="canvas-container" class="absolute inset-0 cursor-grab active:cursor-grabbing"></div>
+
+<!-- Toast Notification Banner -->
+<div id="toast-notification" class="fixed top-20 left-1/2 -translate-x-1/2 bg-pink-600 text-white font-bold text-xs sm:text-sm px-5 py-2.5 rounded-full shadow-2xl z-50 pointer-events-none opacity-0 translate-y-[-20px] border border-pink-300 flex items-center space-x-2">
+    <i class="fa-solid fa-circle-info"></i>
+    <span id="toast-message">¡Bienvenido al Mundo Gatuno 3D!</span>
+</div>
+
+<!-- Camera Control Helper Hint -->
+<div class="absolute top-16 left-3 glass-panel px-3 py-1.5 rounded-xl text-[11px] font-semibold text-pink-700 hidden md:flex items-center space-x-1.5 pointer-events-none opacity-80 z-10">
+    <i class="fa-solid fa-arrows-spin text-pink-500"></i>
+    <span>Arrastra para girar cámara • Rueda para zoom • WASD o Joystick para moverte</span>
+</div>
+
+<!-- HUD Interface Header -->
+<div class="absolute top-3 left-3 right-3 flex justify-between items-center pointer-events-none z-10">
+    <!-- World Info & Players & Coins Count -->
+    <div class="glass-panel px-4 py-2 rounded-2xl flex items-center space-x-3 shadow-lg pointer-events-auto">
+        <div class="w-10 h-10 rounded-full bg-pink-500 text-white flex items-center justify-center font-bold text-xl shadow pulse-pink">
+            <i class="fa-solid fa-cat text-lg"></i>
+        </div>
+        <div>
+            <h1 class="font-extrabold text-pink-700 text-sm sm:text-base leading-tight">Mundo Rosa 3D</h1>
+            <div class="flex items-center text-xs text-pink-600 font-semibold space-x-2">
+                <span><i class="fa-solid fa-users text-pink-500"></i> <span id="online-count">1</span> Gatitos</span>
+                <span>•</span>
+                <span id="time-of-day"><i class="fa-solid fa-sun text-amber-500"></i> Día</span>
+                <span>•</span>
+                <span class="text-amber-600"><i class="fa-solid fa-fish text-amber-500"></i> <span id="score-count">0</span></span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Action Buttons Header -->
+    <div class="flex items-center space-x-2 pointer-events-auto">
+        <div class="flex items-center space-x-1 glass-panel p-1 rounded-2xl shadow-md">
+            <button id="btn-zoom-in" title="Acercar Cámara" class="w-8 h-8 rounded-xl bg-pink-100 hover:bg-pink-200 text-pink-700 font-bold flex items-center justify-center transition active:scale-95 text-xs">
+                <i class="fa-solid fa-plus"></i>
+            </button>
+            <button id="btn-zoom-out" title="Alejar Cámara" class="w-8 h-8 rounded-xl bg-pink-100 hover:bg-pink-200 text-pink-700 font-bold flex items-center justify-center transition active:scale-95 text-xs">
+                <i class="fa-solid fa-minus"></i>
+            </button>
+        </div>
+
+        <button id="btn-custom" class="pink-btn text-white px-3.5 py-2.5 rounded-2xl font-bold text-sm flex items-center space-x-2 shadow-md">
+            <i class="fa-solid fa-palette"></i>
+            <span class="hidden sm:inline">Personalizar</span>
+        </button>
+        <button id="btn-friends" class="glass-panel text-pink-700 hover:bg-pink-100 px-3.5 py-2.5 rounded-2xl font-bold text-sm flex items-center space-x-2 shadow-md relative">
+            <i class="fa-solid fa-user-group text-pink-500"></i>
+            <span class="hidden sm:inline">Amigos</span>
+            <span id="friends-badge" class="hidden absolute -top-1 -right-1 bg-rose-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center font-bold animate-bounce">0</span>
+        </button>
+        <button id="btn-sound" class="glass-panel text-pink-700 hover:bg-pink-100 p-2.5 rounded-2xl font-bold text-sm shadow-md">
+            <i id="sound-icon" class="fa-solid fa-volume-high text-pink-500"></i>
+        </button>
+    </div>
+</div>
+
+<!-- Action Bar Bottom Center -->
+<div class="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center space-x-1.5 sm:space-x-3 z-10 pointer-events-auto max-w-[98vw] overflow-x-auto py-1 px-2">
+    <!-- Toggle Walk/Run -->
+    <button id="btn-speed" class="glass-panel hover:bg-pink-100 text-pink-700 font-bold px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm flex flex-col items-center shadow-lg transition active:scale-95 min-w-[65px] sm:min-w-[75px]">
+        <i class="fa-solid fa-person-walking text-base sm:text-lg text-pink-500 mb-0.5" id="speed-icon"></i>
+        <span id="speed-label">Caminar</span>
+    </button>
+    
+    <!-- Jump Button -->
+    <button id="btn-jump" class="pink-btn text-white font-bold px-4 sm:px-5 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm flex flex-col items-center shadow-lg transition active:scale-95 min-w-[65px] sm:min-w-[75px]">
+        <i class="fa-solid fa-angles-up text-base sm:text-lg mb-0.5"></i>
+        <span>Saltar</span>
+    </button>
+
+    <!-- Meow Sound Button -->
+    <button id="btn-meow" class="glass-panel hover:bg-pink-100 text-pink-700 font-bold px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm flex flex-col items-center shadow-lg transition active:scale-95 min-w-[65px] sm:min-w-[75px]">
+        <i class="fa-solid fa-comment-dots text-base sm:text-lg text-pink-500 mb-0.5"></i>
+        <span>Miau</span>
+    </button>
+
+    <!-- Emotes Menu Button -->
+    <button id="btn-emotes-toggle" class="glass-panel hover:bg-pink-100 text-pink-700 font-bold px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm flex flex-col items-center shadow-lg transition active:scale-95 min-w-[65px] sm:min-w-[75px]">
+        <i class="fa-solid fa-icons text-base sm:text-lg text-pink-500 mb-0.5"></i>
+        <span>Gestos</span>
+    </button>
+
+    <!-- Ragdoll Mode Toggle Button -->
+    <button id="btn-ragdoll" class="bg-gradient-to-r from-purple-500 to-pink-600 hover:from-purple-600 hover:to-pink-700 text-white font-bold px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm flex flex-col items-center shadow-lg transition active:scale-95 min-w-[80px] sm:min-w-[95px] border border-purple-300">
+        <i class="fa-solid fa-face-dizzy text-base sm:text-lg mb-0.5 animate-pulse"></i>
+        <span id="ragdoll-label">Muñeca</span>
+    </button>
+
+    <!-- Chat Toggle Button -->
+    <button id="btn-chat-toggle" class="glass-panel hover:bg-pink-100 text-pink-700 font-bold px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm flex flex-col items-center shadow-lg transition active:scale-95 min-w-[65px] sm:min-w-[70px]">
+        <i class="fa-solid fa-comments text-base sm:text-lg text-pink-500 mb-0.5"></i>
+        <span>Chat</span>
+    </button>
+</div>
+
+<!-- Emotes Selection Popup -->
+<div id="emotes-panel" class="hidden absolute bottom-24 left-1/2 -translate-x-1/2 glass-panel p-3 rounded-2xl shadow-2xl z-20 flex space-x-2 border-2 border-pink-300">
+    <button class="emote-btn pink-btn text-white px-3 py-2 rounded-xl text-xs font-bold flex flex-col items-center" data-emote="dance">
+        <i class="fa-solid fa-music mb-1"></i> Bailar
+    </button>
+    <button class="emote-btn pink-btn text-white px-3 py-2 rounded-xl text-xs font-bold flex flex-col items-center" data-emote="purr">
+        <i class="fa-solid fa-heart mb-1"></i> Ronronear
+    </button>
+    <button class="emote-btn pink-btn text-white px-3 py-2 rounded-xl text-xs font-bold flex flex-col items-center" data-emote="spin">
+        <i class="fa-solid fa-rotate-right mb-1"></i> Girar
+    </button>
+    <button class="emote-btn pink-btn text-white px-3 py-2 rounded-xl text-xs font-bold flex flex-col items-center" data-emote="sleep">
+        <i class="fa-solid fa-moon mb-1"></i> Dormir
+    </button>
+</div>
+
+<!-- Touch Joystick Zone for Mobile -->
+<div id="touch-joystick-zone" class="absolute bottom-6 left-6 w-28 h-28 rounded-full border-2 border-pink-300/50 bg-pink-500/10 backdrop-blur-sm pointer-events-auto touch-none md:hidden z-10 flex items-center justify-center">
+    <div id="joystick-stick" class="w-10 h-10 rounded-full bg-pink-500/80 shadow-md transition-transform duration-75"></div>
+</div>
+
+<!-- Chat Window Panel -->
+<div id="chat-panel" class="absolute bottom-20 left-3 w-80 sm:w-96 max-w-[calc(100vw-24px)] glass-panel rounded-3xl p-3 shadow-2xl z-20 flex flex-col h-72 transition-all duration-300 hidden">
+    <div class="flex justify-between items-center pb-2 border-b border-pink-200 mb-2">
+        <span class="font-bold text-xs text-pink-700 flex items-center gap-1.5">
+            <i class="fa-solid fa-comments text-pink-500"></i> Chat del Mundo Gato
+        </span>
+        <button id="chat-close" class="text-pink-400 hover:text-pink-600 text-sm px-1.5"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="chat-messages" class="flex-1 overflow-y-auto space-y-2 pr-1 text-xs">
+        <div class="text-pink-400 text-[11px] text-center italic my-1">¡Bienvenido al Mundo Rosa de Gatos!</div>
+    </div>
+    <div class="mt-2 flex items-center space-x-1.5 pt-1 border-t border-pink-200">
+        <input id="chat-input" type="text" maxlength="120" placeholder="Escribe un mensaje gatuno..." class="flex-1 bg-white/80 text-pink-900 border border-pink-300 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-pink-400">
+        <button id="chat-send" class="pink-btn text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow">
+            <i class="fa-solid fa-paper-plane"></i>
+        </button>
+    </div>
+</div>
+
+<!-- Customization Modal -->
+<div id="custom-modal" class="hidden fixed inset-0 bg-pink-950/40 backdrop-blur-sm z-30 flex items-center justify-center p-3">
+    <div class="glass-panel w-full max-w-lg rounded-3xl shadow-2xl p-5 border-2 border-pink-300 flex flex-col max-h-[90vh]">
+        <div class="flex justify-between items-center pb-3 border-b border-pink-200">
+            <h2 class="font-black text-lg text-pink-700 flex items-center gap-2">
+                <i class="fa-solid fa-palette text-pink-500"></i> Personaliza tu Gato 3D
+            </h2>
+            <button id="custom-close" class="text-pink-400 hover:text-pink-700 text-lg font-bold"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="overflow-y-auto flex-1 my-3 pr-2 space-y-4 text-xs">
+            <!-- Cat Name -->
+            <div>
+                <label class="font-bold text-pink-800 block mb-1">Nombre de tu Gato:</label>
+                <input id="cat-name-input" type="text" value="GatitoRosa" maxlength="16" class="w-full bg-white border border-pink-300 rounded-xl px-3 py-2 font-bold text-pink-900 focus:ring-2 focus:ring-pink-400 focus:outline-none">
+            </div>
+
+            <!-- Accessories & Hats Selection -->
+            <div class="bg-white/60 p-3 rounded-2xl space-y-2 border border-pink-200">
+                <label class="font-bold text-pink-700 text-xs block border-b border-pink-200 pb-1">Sombrero / Accesorio:</label>
+                <div class="grid grid-cols-3 gap-2 pt-1" id="accessory-options">
+                    <button class="acc-btn glass-panel p-2 rounded-xl text-center hover:bg-pink-100 font-semibold border-pink-300 active" data-acc="none">
+                        <i class="fa-solid fa-ban block text-base text-pink-400 mb-0.5"></i> Ninguno
+                    </button>
+                    <button class="acc-btn glass-panel p-2 rounded-xl text-center hover:bg-pink-100 font-semibold" data-acc="bow">
+                        <i class="fa-solid fa-ribbon block text-base text-pink-500 mb-0.5"></i> Moño Rosa
+                    </button>
+                    <button class="acc-btn glass-panel p-2 rounded-xl text-center hover:bg-pink-100 font-semibold" data-acc="crown">
+                        <i class="fa-solid fa-crown block text-base text-amber-500 mb-0.5"></i> Corona
+                    </button>
+                    <button class="acc-btn glass-panel p-2 rounded-xl text-center hover:bg-pink-100 font-semibold" data-acc="glasses">
+                        <i class="fa-solid fa-glasses block text-base text-indigo-500 mb-0.5"></i> Gafas
+                    </button>
+                    <button class="acc-btn glass-panel p-2 rounded-xl text-center hover:bg-pink-100 font-semibold" data-acc="wizard">
+                        <i class="fa-solid fa-hat-wizard block text-base text-purple-500 mb-0.5"></i> Sombrero Mago
+                    </button>
+                    <button class="acc-btn glass-panel p-2 rounded-xl text-center hover:bg-pink-100 font-semibold" data-acc="flower">
+                        <i class="fa-solid fa-seedling block text-base text-emerald-500 mb-0.5"></i> Flor
+                    </button>
+                </div>
+            </div>
+
+            <!-- Manual Proportions Sliders -->
+            <div class="bg-white/60 p-3 rounded-2xl space-y-3 border border-pink-200">
+                <h3 class="font-bold text-pink-700 text-xs border-b border-pink-200 pb-1 flex justify-between">
+                    <span>Ajustes de Proporción</span>
+                    <span class="text-[10px] text-pink-500 font-normal">Cambios en tiempo real</span>
+                </h3>
+
+                <!-- Overall Scale -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Agrandar / Achicar (Escala):</span>
+                        <span id="val-scale" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Diminuto</span>
+                        <input id="slider-scale" type="range" min="0.4" max="2.0" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Gigante</span>
+                    </div>
+                </div>
+
+                <!-- Head Size Slider -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Tamaño de Cabeza:</span>
+                        <span id="val-head" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Pequeña</span>
+                        <input id="slider-head" type="range" min="0.5" max="2.0" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Cabezón</span>
+                    </div>
+                </div>
+
+                <!-- Neck Length Slider -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Largo del Cuello:</span>
+                        <span id="val-neck" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Corto</span>
+                        <input id="slider-neck" type="range" min="0.1" max="2.2" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Largo</span>
+                    </div>
+                </div>
+
+                <!-- Weight / Fatness -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Engordar / Adelgazar (Peso):</span>
+                        <span id="val-fat" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Flaco</span>
+                        <input id="slider-fat" type="range" min="0.5" max="2.3" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Gordito</span>
+                    </div>
+                </div>
+
+                <!-- Waist / Torso length -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Cintura / Largo de Cuerpo:</span>
+                        <span id="val-waist" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Corto</span>
+                        <input id="slider-waist" type="range" min="0.5" max="1.8" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Largo</span>
+                    </div>
+                </div>
+
+                <!-- Legs Length -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Patas (Largo):</span>
+                        <span id="val-legs" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Cortitas</span>
+                        <input id="slider-legs" type="range" min="0.4" max="2.0" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Largas</span>
+                    </div>
+                </div>
+
+                <!-- Tail Length & Size -->
+                <div>
+                    <div class="flex justify-between font-semibold mb-0.5">
+                        <span>Cola (Largo y Grosor):</span>
+                        <span id="val-tail" class="text-pink-600">1.0x</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-[10px] text-pink-400">Cortita</span>
+                        <input id="slider-tail" type="range" min="0.2" max="2.5" step="0.05" value="1.0" class="w-full accent-pink-500">
+                        <span class="text-[10px] text-pink-400">Súper Cola</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Color Palette Options -->
+            <div class="bg-white/60 p-3 rounded-2xl space-y-3 border border-pink-200">
+                <h3 class="font-bold text-pink-700 text-xs border-b border-pink-200 pb-1">Colores de Pelaje y Ojos</h3>
+                
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="font-semibold block mb-1">Color Principal:</label>
+                        <input id="color-body" type="color" value="#f472b6" class="w-full h-8 rounded-xl cursor-pointer border border-pink-300">
+                    </div>
+                    <div>
+                        <label class="font-semibold block mb-1">Color Secundario (Pancita):</label>
+                        <input id="color-accent" type="color" value="#ffffff" class="w-full h-8 rounded-xl cursor-pointer border border-pink-300">
+                    </div>
+                    <div>
+                        <label class="font-semibold block mb-1">Color de Ojos:</label>
+                        <input id="color-eyes" type="color" value="#06b6d4" class="w-full h-8 rounded-xl cursor-pointer border border-pink-300">
+                    </div>
+                    <div>
+                        <label class="font-semibold block mb-1">Color Orejitas:</label>
+                        <input id="color-ears" type="color" value="#f43f5e" class="w-full h-8 rounded-xl cursor-pointer border border-pink-300">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <button id="custom-save" class="pink-btn text-white w-full py-2.5 rounded-2xl font-bold text-sm shadow-md mt-1">
+            <i class="fa-solid fa-check mr-1.5"></i> Guardar Ajustes
+        </button>
+    </div>
+</div>
+
+<!-- Friends Modal -->
+<div id="friends-modal" class="hidden fixed inset-0 bg-pink-950/40 backdrop-blur-sm z-30 flex items-center justify-center p-3">
+    <div class="glass-panel w-full max-w-md rounded-3xl shadow-2xl p-5 border-2 border-pink-300 flex flex-col max-h-[85vh]">
+        <div class="flex justify-between items-center pb-3 border-b border-pink-200">
+            <h2 class="font-black text-lg text-pink-700 flex items-center gap-2">
+                <i class="fa-solid fa-user-group text-pink-500"></i> Amigos Gatunos
+            </h2>
+            <button id="friends-close" class="text-pink-400 hover:text-pink-700 text-lg font-bold"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <!-- Friends List -->
+        <div class="flex-1 overflow-y-auto my-2 space-y-2 pr-1 text-xs">
+            <h3 class="font-bold text-xs text-pink-700 mb-1">Tus Amigos Guardados</h3>
+            <div id="friends-list" class="space-y-1.5">
+                <div class="text-pink-400 text-center py-4 italic">No tienes amigos agregados aún.</div>
+            </div>
+
+            <h3 class="font-bold text-xs text-pink-700 mt-4 mb-1">Jugadores Cercanos en la Sala</h3>
+            <div id="nearby-players-list" class="space-y-1.5"></div>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { 
+        getAuth, 
+        signInAnonymously, 
+        signInWithCustomToken 
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { 
+        getFirestore, 
+        doc, 
+        getDoc,
+        setDoc, 
+        collection, 
+        onSnapshot, 
+        addDoc 
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'gatos-rosa-3d-app';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' 
+        ? JSON.parse(__firebase_config) 
+        : {
+            apiKey: "demo-api-key",
+            authDomain: "demo-app.firebaseapp.com",
+            projectId: "demo-app",
+            storageBucket: "demo-app.appspot.com",
+            messagingSenderId: "123456789",
+            appId: "1:123456789:web:abcdef"
+        };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    let currentUserId = null;
+    let localPlayerName = "Gatito" + Math.floor(1000 + Math.random() * 9000);
+    let soundEnabled = true;
+    let scoreCoins = 0;
+
+    // Player Movement & Physics State Variables
+    let velocity = { x: 0, y: 0, z: 0 };
+    let isGrounded = true;
+    let isRunning = false;
+    let isRagdoll = false;
+    let currentEmote = null;
+    let emoteTimer = 0;
+
+    // Multiplayer State Collections
+    const otherPlayerMeshes = {};
+    const otherPlayerData = {};
+    const playerFriends = new Set();
+
+    // Load saved data
+    try {
+        const savedName = localStorage.getItem('gatos_rosa_name');
+        if (savedName) localPlayerName = savedName;
+        const savedScore = localStorage.getItem('gatos_rosa_score');
+        if (savedScore) scoreCoins = parseInt(savedScore, 10);
+    } catch(e) {}
+
+    // Default Cat Proportions & Customization
+    let catSpecs = {
+        scale: 1.0,
+        fat: 1.0,
+        waist: 1.0,
+        legs: 1.0,
+        tail: 1.0,
+        neck: 1.0,
+        head: 1.0,
+        accessory: "none",
+        colorBody: "#f472b6",
+        colorAccent: "#ffffff",
+        colorEyes: "#06b6d4",
+        colorEars: "#f43f5e"
+    };
+
+    try {
+        const savedSpecs = localStorage.getItem('gatos_rosa_specs');
+        if (savedSpecs) catSpecs = Object.assign(catSpecs, JSON.parse(savedSpecs));
+    } catch(e) {}
+
+    // Audio Synthesizer & Ambient Noise Synthesizer
+    let audioCtx = null;
+    let ambientGain = null;
+    let isNightMode = false;
+    let lastAmbientChirpTime = 0;
+
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+    }
+
+    function updateAmbientSound(time) {
+        if (!soundEnabled) return;
+        initAudio();
+        if (!audioCtx) return;
+
+        // Play ambient chirps / crickets periodically
+        if (time - lastAmbientChirpTime > (isNightMode ? 2.5 : 4.0)) {
+            lastAmbientChirpTime = time;
+            const now = audioCtx.currentTime;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (isNightMode) {
+                // Grillos nocturnos (Chirp agudo en pulsos)
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(4500, now);
+                osc.frequency.setValueAtTime(4800, now + 0.04);
+                osc.frequency.setValueAtTime(4500, now + 0.08);
+
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.linearRampToValueAtTime(0.04, now + 0.02);
+                gain.gain.linearRampToValueAtTime(0.001, now + 0.12);
+
+                osc.start(now);
+                osc.stop(now + 0.12);
+            } else {
+                // Pájaros de día (Canto suave ambiental)
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(2200, now);
+                osc.frequency.exponentialRampToValueAtTime(3200, now + 0.1);
+                osc.frequency.exponentialRampToValueAtTime(2500, now + 0.2);
+
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.linearRampToValueAtTime(0.05, now + 0.05);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+                osc.start(now);
+                osc.stop(now + 0.22);
+            }
+        }
+    }
+
+    function playSound(type) {
+        if (!soundEnabled) return;
+        initAudio();
+        if (!audioCtx) return;
+
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        if (type === 'meow') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(450, now);
+            osc.frequency.exponentialRampToValueAtTime(850, now + 0.15);
+            osc.frequency.exponentialRampToValueAtTime(380, now + 0.45);
+
+            gain.gain.setValueAtTime(0.01, now);
+            gain.gain.linearRampToValueAtTime(0.25, now + 0.1);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+
+            osc.start(now);
+            osc.stop(now + 0.5);
+        } else if (type === 'jump') {
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(220, now);
+            osc.frequency.exponentialRampToValueAtTime(650, now + 0.2);
+
+            gain.gain.setValueAtTime(0.2, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+            osc.start(now);
+            osc.stop(now + 0.22);
+        } else if (type === 'bounce') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(180, now);
+            osc.frequency.exponentialRampToValueAtTime(800, now + 0.25);
+
+            gain.gain.setValueAtTime(0.3, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+            osc.start(now);
+            osc.stop(now + 0.3);
+        } else if (type === 'coin') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(987.77, now); // B5
+            osc.frequency.setValueAtTime(1318.51, now + 0.08); // E6
+
+            gain.gain.setValueAtTime(0.25, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+            osc.start(now);
+            osc.stop(now + 0.3);
+        } else if (type === 'thump') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(120, now);
+            osc.frequency.exponentialRampToValueAtTime(30, now + 0.25);
+
+            gain.gain.setValueAtTime(0.3, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+            osc.start(now);
+            osc.stop(now + 0.25);
+        } else if (type === 'click') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(800, now);
+            osc.frequency.exponentialRampToValueAtTime(400, now + 0.05);
+
+            gain.gain.setValueAtTime(0.1, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+
+            osc.start(now);
+            osc.stop(now + 0.05);
+        }
+    }
+
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    
+    scene.background = new THREE.Color('#fbcfe8');
+    scene.fog = new THREE.FogExp2('#fbcfe8', 0.007);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // Lighting Setup
+    const ambientLight = new THREE.AmbientLight(0xffe4e6, 0.9);
+    scene.add(ambientLight);
+
+    const sunLight = new THREE.DirectionalLight(0xffedd5, 1.2);
+    sunLight.position.set(60, 100, 60);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 0.5;
+    sunLight.shadow.camera.far = 300;
+    const shadowD = 90;
+    sunLight.shadow.camera.left = -shadowD;
+    sunLight.shadow.camera.right = shadowD;
+    sunLight.shadow.camera.top = shadowD;
+    sunLight.shadow.camera.bottom = -shadowD;
+    scene.add(sunLight);
+
+    // Celestial Sun & Moon Group
+    const sunMoonGroup = new THREE.Group();
+    const sunGeo = new THREE.SphereGeometry(6, 16, 16);
+    const sunMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+    const sunMesh = new THREE.Mesh(sunGeo, sunMat);
+    sunMesh.position.set(0, 150, 0);
+    sunMoonGroup.add(sunMesh);
+
+    const moonGeo = new THREE.SphereGeometry(5, 16, 16);
+    const moonMat = new THREE.MeshBasicMaterial({ color: 0xe0e7ff });
+    const moonMesh = new THREE.Mesh(moonGeo, moonMat);
+    moonMesh.position.set(0, -150, 0);
+    sunMoonGroup.add(moonMesh);
+    scene.add(sunMoonGroup);
+
+    function createProceduralGroundTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+
+        // Color base de tierra / suelo rosado fértil
+        ctx.fillStyle = '#d946ef';
+        ctx.fillRect(0, 0, 512, 512);
+
+        // Capa de parches de tierra y variaciones de tono
+        for (let i = 0; i < 600; i++) {
+            const x = Math.random() * 512;
+            const y = Math.random() * 512;
+            const r = 8 + Math.random() * 25;
+            ctx.fillStyle = Math.random() > 0.5 ? 'rgba(162, 28, 175, 0.25)' : 'rgba(244, 114, 182, 0.3)';
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Granulado/detalles finos de piedras y motas de tierra
+        for (let i = 0; i < 25000; i++) {
+            const x = Math.random() * 512;
+            const y = Math.random() * 512;
+            const size = Math.random() * 2.0 + 0.5;
+            const randVal = Math.random();
+
+            if (randVal > 0.7) {
+                ctx.fillStyle = 'rgba(112, 26, 117, 0.45)'; // Tierra oscura / piedra
+            } else if (randVal > 0.4) {
+                ctx.fillStyle = 'rgba(253, 242, 248, 0.5)'; // Mota clara / arena
+            } else {
+                ctx.fillStyle = 'rgba(192, 38, 211, 0.35)'; // Tono medio
+            }
+            ctx.fillRect(x, y, size, size);
+        }
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.RepeatWrapping;
+        texture.repeat.set(24, 24);
+        return texture;
+    }
+
+    function getTerrainHeight(x, z) {
+        // Colinas suaves en la zona central
+        const hill1 = Math.sin(x * 0.035) * Math.cos(z * 0.035) * 5.0;
+        const hill2 = Math.sin(x * 0.07 + 1.2) * Math.sin(z * 0.06 - 0.5) * 2.2;
+        
+        // Cadenas montañosas elevadas en los bordes del mapa
+        const dist = Math.hypot(x, z);
+        let mountain = 0;
+        if (dist > 50) {
+            const factor = Math.min(1, (dist - 50) / 75);
+            mountain = (Math.sin(x * 0.04) * 8.0 + Math.cos(z * 0.04) * 8.0 + 15.0) * factor;
+        }
+        
+        return hill1 + hill2 + mountain;
+    }
+
+    const groundGeo = new THREE.PlaneGeometry(350, 350, 90, 90);
+    groundGeo.rotateX(-Math.PI / 2);
+    const posAttr = groundGeo.attributes.position;
+    for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i);
+        const z = posAttr.getZ(i);
+        posAttr.setY(i, getTerrainHeight(x, z));
+    }
+    groundGeo.computeVertexNormals();
+
+    const groundTexture = createProceduralGroundTexture();
+    const groundMat = new THREE.MeshStandardMaterial({ 
+        map: groundTexture,
+        roughness: 0.9,
+        metalness: 0.05
+    });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    let trampolines = [];
+    let rollingYarnBalls = [];
+    let collectibles = [];
+    let particleSystems = [];
+
+    function createPinkWorldProps() {
+        const propsGroup = new THREE.Group();
+
+        // Cherry Blossom Trees adaptados al terreno
+        for (let i = 0; i < 45; i++) {
+            const tree = new THREE.Group();
+            const trunkGeo = new THREE.CylinderGeometry(0.4, 0.7, 4.5, 8);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x881337, roughness: 0.9 });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 2.25;
+            trunk.castShadow = true;
+            tree.add(trunk);
+
+            const foliageGeo = new THREE.DodecahedronGeometry(2.8, 1);
+            const foliageMat = new THREE.MeshStandardMaterial({ color: 0xfbcfe8, roughness: 0.5 });
+            const foliage = new THREE.Mesh(foliageGeo, foliageMat);
+            foliage.position.y = 5.0;
+            foliage.castShadow = true;
+            tree.add(foliage);
+
+            const x = (Math.random() - 0.5) * 260;
+            const z = (Math.random() - 0.5) * 260;
+            if (Math.abs(x) > 15 || Math.abs(z) > 15) {
+                tree.position.set(x, getTerrainHeight(x, z), z);
+                propsGroup.add(tree);
+            }
+        }
+
+        // Functional Bouncing Trampolines
+        const trampPos = [
+            { x: -20, z: -20 },
+            { x: 25, z: -15 },
+            { x: 0, z: 35 }
+        ];
+
+        trampPos.forEach(pos => {
+            const tramp = new THREE.Group();
+            const groundY = getTerrainHeight(pos.x, pos.z);
+            
+            // Frame
+            const ringGeo = new THREE.CylinderGeometry(3.5, 3.5, 0.5, 24);
+            const ringMat = new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.3 });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            ring.position.y = 0.8;
+            ring.castShadow = true;
+            tramp.add(ring);
+
+            // Mat
+            const matGeo = new THREE.CylinderGeometry(3.1, 3.1, 0.1, 24);
+            const matMat = new THREE.MeshStandardMaterial({ color: 0xbe185d, roughness: 0.2 });
+            const matMesh = new THREE.Mesh(matGeo, matMat);
+            matMesh.position.y = 1.0;
+            tramp.add(matMesh);
+
+            tramp.position.set(pos.x, groundY, pos.z);
+            propsGroup.add(tramp);
+
+            trampolines.push({
+                x: pos.x,
+                z: pos.z,
+                radius: 3.5,
+                height: groundY + 1.0
+            });
+        });
+
+        // Interactive Rolling Yarn Balls
+        const yarnColors = [0xec4899, 0xa855f7, 0x06b6d4, 0xf43f5e];
+        for (let i = 0; i < 8; i++) {
+            const radius = 1.5 + Math.random() * 0.8;
+            const yarnGeo = new THREE.SphereGeometry(radius, 16, 16);
+            const yarnMat = new THREE.MeshStandardMaterial({ 
+                color: yarnColors[i % yarnColors.length], 
+                roughness: 0.7 
+            });
+            const yarnMesh = new THREE.Mesh(yarnGeo, yarnMat);
+            const x = (Math.random() - 0.5) * 180;
+            const z = (Math.random() - 0.5) * 180;
+            yarnMesh.position.set(x, getTerrainHeight(x, z) + radius, z);
+            yarnMesh.castShadow = true;
+            propsGroup.add(yarnMesh);
+
+            rollingYarnBalls.push({
+                mesh: yarnMesh,
+                radius: radius,
+                velocity: new THREE.Vector3(0, 0, 0)
+            });
+        }
+
+        // Cat Playground Towers & Platforms
+        for (let i = 0; i < 5; i++) {
+            const tower = new THREE.Group();
+            const height = 7 + i * 2;
+            const pillarGeo = new THREE.CylinderGeometry(0.7, 0.7, height, 12);
+            const pillarMat = new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.7 });
+            const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+            pillar.position.y = height / 2;
+            pillar.castShadow = true;
+            tower.add(pillar);
+
+            const platGeo = new THREE.CylinderGeometry(3.5, 3.5, 0.4, 16);
+            const platMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.5 });
+            const plat = new THREE.Mesh(platGeo, platMat);
+            plat.position.y = height;
+            plat.castShadow = true;
+            plat.receiveShadow = true;
+            tower.add(plat);
+
+            const tx = (i - 2) * 22;
+            const tz = -40 + (i % 2) * 15;
+            tower.position.set(tx, getTerrainHeight(tx, tz), tz);
+            propsGroup.add(tower);
+        }
+
+        // Pink Water Pond
+        const pondGeo = new THREE.CylinderGeometry(14, 14, 0.2, 32);
+        const pondMat = new THREE.MeshStandardMaterial({ 
+            color: 0xf43f5e, 
+            roughness: 0.1, 
+            metalness: 0.8,
+            transparent: true,
+            opacity: 0.7 
+        });
+        const pond = new THREE.Mesh(pondGeo, pondMat);
+        const pondY = getTerrainHeight(30, 30);
+        pond.position.set(30, pondY + 0.05, 30);
+        propsGroup.add(pond);
+
+        // Spawn Collectible Golden Fish around map
+        for (let i = 0; i < 15; i++) {
+            spawnFishCollectible(propsGroup);
+        }
+
+        scene.add(propsGroup);
+    }
+
+    function spawnFishCollectible(parentGroup) {
+        const fishGroup = new THREE.Group();
+        
+        const bodyGeo = new THREE.ConeGeometry(0.4, 0.9, 8);
+        const fishMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.5, roughness: 0.3 });
+        const body = new THREE.Mesh(bodyGeo, fishMat);
+        body.rotation.z = Math.PI / 2;
+        fishGroup.add(body);
+
+        const tailGeo = new THREE.ConeGeometry(0.3, 0.5, 6);
+        const tail = new THREE.Mesh(tailGeo, fishMat);
+        tail.position.x = -0.5;
+        tail.rotation.z = -Math.PI / 2;
+        fishGroup.add(tail);
+
+        const x = (Math.random() - 0.5) * 220;
+        const z = (Math.random() - 0.5) * 220;
+        fishGroup.position.set(x, getTerrainHeight(x, z) + 1.2, z);
+
+        if (parentGroup) {
+            parentGroup.add(fishGroup);
+        } else {
+            scene.add(fishGroup);
+        }
+
+        collectibles.push({
+            mesh: fishGroup,
+            rotSpeed: 1 + Math.random() * 2
+        });
+    }
+
+    createPinkWorldProps();
+
+    function createNametagCanvas(nameText) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        
+        ctx.fillStyle = 'rgba(236, 72, 153, 0.88)';
+        ctx.beginPath();
+        ctx.roundRect(10, 10, 236, 44, 20);
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 24px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(nameText, 128, 32);
+
+        return canvas;
+    }
+
+    function createChatBubbleCanvas(chatText) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 96;
+        const ctx = canvas.getContext('2d');
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.beginPath();
+        ctx.roundRect(10, 10, 300, 60, 16);
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#f472b6';
+        ctx.stroke();
+
+        ctx.fillStyle = '#be185d';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        
+        let displayStr = chatText.length > 22 ? chatText.substring(0, 20) + '...' : chatText;
+        ctx.fillText(displayStr, 160, 40);
+
+        return canvas;
+    }
+
+    function createCat3DMesh(specs, nameStr) {
+        const catGroup = new THREE.Group();
+        catGroup.scale.set(specs.scale, specs.scale, specs.scale);
+
+        const bodyMat = new THREE.MeshStandardMaterial({ color: specs.colorBody, roughness: 0.6 });
+        const accentMat = new THREE.MeshStandardMaterial({ color: specs.colorAccent, roughness: 0.6 });
+        const eyeMat = new THREE.MeshStandardMaterial({ color: specs.colorEyes, roughness: 0.2 });
+        const earMat = new THREE.MeshStandardMaterial({ color: specs.colorEars, roughness: 0.6 });
+        const noseMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e });
+        const blackMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+
+        // Torso / Waist Container (Cuerpo Cilindrico)
+        const torsoGeo = new THREE.CylinderGeometry(0.45 * specs.fat, 0.45 * specs.fat, 1.8 * specs.waist, 20);
+        torsoGeo.rotateX(Math.PI / 2); // Orientar horizontalmente en el eje Z
+        const torso = new THREE.Mesh(torsoGeo, bodyMat);
+        torso.position.y = 0.9 * specs.legs;
+        torso.castShadow = true;
+        catGroup.add(torso);
+
+        // Belly Patch (Pancita ajustada al cilindro)
+        const bellyGeo = new THREE.CylinderGeometry(0.42 * specs.fat, 0.42 * specs.fat, 1.4 * specs.waist, 16);
+        bellyGeo.rotateX(Math.PI / 2);
+        const belly = new THREE.Mesh(bellyGeo, accentMat);
+        belly.position.set(0, -0.05 * specs.fat, 0);
+        belly.scale.set(0.92, 0.82, 0.95);
+        torso.add(belly);
+
+        // Neck Mesh (Cuello encajado dentro del pecho del torso)
+        if (specs.neck > 0.05) {
+            const neckGeo = new THREE.CylinderGeometry(0.18 * specs.fat, 0.22 * specs.fat, 0.42 * specs.neck, 12);
+            const neckMesh = new THREE.Mesh(neckGeo, bodyMat);
+            // Posición interna en la parte frontal del pecho
+            neckMesh.position.set(0, 0.2 * specs.fat, 0.62 * specs.waist);
+            neckMesh.rotation.x = 0.25;
+            neckMesh.castShadow = true;
+            torso.add(neckMesh);
+        }
+
+        // Head Group (Montado en la parte superior del cuello)
+        const headGroup = new THREE.Group();
+        const neckOffset = specs.neck * 0.35;
+        headGroup.position.set(0, 0.32 * specs.fat + neckOffset, 0.72 * specs.waist);
+        headGroup.scale.set(specs.head || 1.0, specs.head || 1.0, specs.head || 1.0);
+
+        const headGeo = new THREE.SphereGeometry(0.55, 20, 16);
+        const head = new THREE.Mesh(headGeo, bodyMat);
+        head.castShadow = true;
+        headGroup.add(head);
+
+        // Nariz Pequeña directamente en la cara (Sin hocico)
+        const noseGeo = new THREE.SphereGeometry(0.06, 8, 8);
+        const nose = new THREE.Mesh(noseGeo, noseMat);
+        nose.position.set(0, -0.02, 0.54);
+        headGroup.add(nose);
+
+        // Boca que casi no se nota (solo un punto)
+        const mouthDotGeo = new THREE.SphereGeometry(0.025, 6, 6);
+        const mouthDot = new THREE.Mesh(mouthDotGeo, blackMat);
+        mouthDot.position.set(0, -0.12, 0.54);
+        headGroup.add(mouthDot);
+
+        // Eyes
+        const eyeGeo = new THREE.SphereGeometry(0.13, 12, 12);
+        const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+        eyeL.position.set(-0.24, 0.08, 0.46);
+        const eyeR = eyeL.clone();
+        eyeR.position.x = 0.24;
+        headGroup.add(eyeL);
+        headGroup.add(eyeR);
+
+        const pupilGeo = new THREE.SphereGeometry(0.06, 8, 8);
+        const pupilL = new THREE.Mesh(pupilGeo, blackMat);
+        pupilL.position.set(-0.24, 0.08, 0.56);
+        const pupilR = pupilL.clone();
+        pupilR.position.x = 0.24;
+        headGroup.add(pupilL);
+        headGroup.add(pupilR);
+
+        // Ears
+        const earOuterGeo = new THREE.ConeGeometry(0.22, 0.45, 4);
+        const earL = new THREE.Mesh(earOuterGeo, bodyMat);
+        earL.position.set(-0.3, 0.5, 0.05);
+        earL.rotation.z = -0.2;
+        earL.rotation.x = -0.1;
+        
+        const earInnerGeo = new THREE.ConeGeometry(0.14, 0.35, 4);
+        const earInnerL = new THREE.Mesh(earInnerGeo, earMat);
+        earInnerL.position.set(0, -0.02, 0.05);
+        earL.add(earInnerL);
+
+        const earR = earL.clone();
+        earR.position.x = 0.32;
+        earR.rotation.z = 0.2;
+
+        headGroup.add(earL);
+        headGroup.add(earR);
+
+        // Attach Accessories / Hats based on specs
+        if (specs.accessory === 'crown') {
+            const crownGeo = new THREE.CylinderGeometry(0.3, 0.2, 0.25, 6);
+            const crownMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.8, roughness: 0.2 });
+            const crown = new THREE.Mesh(crownGeo, crownMat);
+            crown.position.set(0, 0.6, 0);
+            headGroup.add(crown);
+        } else if (specs.accessory === 'bow') {
+            const bowGroup = new THREE.Group();
+            const bowMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e });
+            const wingGeo = new THREE.ConeGeometry(0.18, 0.3, 4);
+            const w1 = new THREE.Mesh(wingGeo, bowMat);
+            w1.rotation.z = Math.PI / 2;
+            w1.position.x = -0.15;
+            const w2 = new THREE.Mesh(wingGeo, bowMat);
+            w2.rotation.z = -Math.PI / 2;
+            w2.position.x = 0.15;
+            bowGroup.add(w1);
+            bowGroup.add(w2);
+            bowGroup.position.set(0.3, 0.5, 0.1);
+            headGroup.add(bowGroup);
+        } else if (specs.accessory === 'glasses') {
+            const glassMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+            const frameGeo = new THREE.TorusGeometry(0.18, 0.03, 8, 16);
+            const g1 = new THREE.Mesh(frameGeo, glassMat);
+            g1.position.set(-0.25, 0.1, 0.48);
+            const g2 = new THREE.Mesh(frameGeo, glassMat);
+            g2.position.set(0.25, 0.1, 0.48);
+            headGroup.add(g1);
+            headGroup.add(g2);
+        } else if (specs.accessory === 'wizard') {
+            const wizMat = new THREE.MeshStandardMaterial({ color: 0x7e22ce });
+            const wizHat = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.8, 12), wizMat);
+            wizHat.position.set(0, 0.8, 0);
+            headGroup.add(wizHat);
+        } else if (specs.accessory === 'flower') {
+            const flwMat = new THREE.MeshStandardMaterial({ color: 0x10b981 });
+            const flower = new THREE.Mesh(new THREE.DodecahedronGeometry(0.2, 1), flwMat);
+            flower.position.set(-0.35, 0.55, 0.1);
+            headGroup.add(flower);
+        }
+
+        torso.add(headGroup);
+
+        // Legs setup with upper pivot
+        const legGeo = new THREE.CylinderGeometry(0.18 * specs.fat, 0.14 * specs.fat, 0.8 * specs.legs, 8);
+        const pawGeo = new THREE.SphereGeometry(0.2 * specs.fat, 8, 8);
+
+        const legPivots = [];
+        const legPos = [
+            { x: -0.38 * specs.fat, z: 0.6 * specs.waist },
+            { x: 0.38 * specs.fat, z: 0.6 * specs.waist },
+            { x: -0.38 * specs.fat, z: -0.6 * specs.waist },
+            { x: 0.38 * specs.fat, z: -0.6 * specs.waist }
+        ];
+
+        for (let i = 0; i < 4; i++) {
+            const pivot = new THREE.Group();
+            pivot.position.set(legPos[i].x, -0.2 * specs.fat, legPos[i].z);
+
+            const legMesh = new THREE.Mesh(legGeo, bodyMat);
+            legMesh.position.y = -0.4 * specs.legs;
+            legMesh.castShadow = true;
+
+            const pawMesh = new THREE.Mesh(pawGeo, accentMat);
+            pawMesh.position.y = -0.75 * specs.legs;
+            pawMesh.scale.y = 0.6;
+            legMesh.add(pawMesh);
+
+            pivot.add(legMesh);
+            torso.add(pivot);
+            legPivots.push(pivot);
+        }
+
+        // Tail (Forma de cilindro delgado)
+        const tailPivot = new THREE.Group();
+        tailPivot.position.set(0, 0.2, -0.9 * specs.waist);
+
+        const thinTailGeo = new THREE.CylinderGeometry(0.045 * specs.tail, 0.045 * specs.tail, 1.5 * specs.tail, 12);
+        thinTailGeo.translate(0, 0.75 * specs.tail, 0);
+
+        const tailMesh = new THREE.Mesh(thinTailGeo, bodyMat);
+        tailMesh.rotation.x = -Math.PI / 3;
+        tailMesh.castShadow = true;
+
+        tailPivot.add(tailMesh);
+        torso.add(tailPivot);
+
+        // Nametag Sprite
+        const nameTexture = new THREE.CanvasTexture(createNametagCanvas(nameStr));
+        const nameMat = new THREE.SpriteMaterial({ map: nameTexture, transparent: true });
+        const nameSprite = new THREE.Sprite(nameMat);
+        nameSprite.scale.set(3, 0.75, 1);
+        nameSprite.position.set(0, 2.2 * specs.scale * specs.legs, 0);
+        catGroup.add(nameSprite);
+
+        // Chat Bubble Sprite
+        const chatTexture = new THREE.CanvasTexture(createChatBubbleCanvas("..."));
+        const chatMat = new THREE.SpriteMaterial({ map: chatTexture, transparent: true });
+        const chatSprite = new THREE.Sprite(chatMat);
+        chatSprite.scale.set(3.5, 1.05, 1);
+        chatSprite.position.set(0, 3.2 * specs.scale * specs.legs, 0);
+        chatSprite.visible = false;
+        catGroup.add(chatSprite);
+
+        return {
+            group: catGroup,
+            torso: torso,
+            head: headGroup,
+            legs: legPivots,
+            tail: tailPivot,
+            nameSprite: nameSprite,
+            chatSprite: chatSprite,
+            specs: specs,
+            name: nameStr
+        };
+    }
+
+    let localPlayerCat = createCat3DMesh(catSpecs, localPlayerName);
+    localPlayerCat.group.position.set(0, 0, 0);
+    scene.add(localPlayerCat.group);
+
+    document.getElementById('score-count').innerText = scoreCoins;
+
+    let cameraAngleX = 0;
+    let cameraAngleY = 0.3;
+    let cameraDistance = 10;
+
+    let isMouseDown = false;
+    let mouseX = 0, mouseY = 0;
+
+    window.addEventListener('mousedown', (e) => {
+        if (e.target.closest('#canvas-container')) {
+            isMouseDown = true;
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        }
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (isMouseDown) {
+            const deltaX = e.clientX - mouseX;
+            const deltaY = e.clientY - mouseY;
+            cameraAngleX -= deltaX * 0.008;
+            cameraAngleY = Math.max(0.05, Math.min(Math.PI / 2.2, cameraAngleY + deltaY * 0.008));
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        }
+    });
+
+    window.addEventListener('mouseup', () => { isMouseDown = false; });
+    window.addEventListener('wheel', (e) => {
+        cameraDistance = Math.max(4, Math.min(25, cameraDistance + e.deltaY * 0.01));
+    });
+
+    // Keyboard Input
+    const keys = {};
+    window.addEventListener('keydown', (e) => {
+        keys[e.code] = true;
+        if (e.code === 'Space') jumpPlayer();
+        if (e.code === 'KeyR') toggleRagdoll();
+    });
+    window.addEventListener('keyup', (e) => {
+        keys[e.code] = false;
+    });
+
+    const joystickZone = document.getElementById('touch-joystick-zone');
+    const joystickStick = document.getElementById('joystick-stick');
+    let joystickVector = { x: 0, y: 0 };
+    let joystickActive = false;
+    let joystickTouchId = null;
+
+    joystickZone.addEventListener('touchstart', (e) => {
+        const touch = e.changedTouches[0];
+        joystickActive = true;
+        joystickTouchId = touch.identifier;
+        updateJoystick(touch);
+    });
+
+    window.addEventListener('touchmove', (e) => {
+        if (!joystickActive) return;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            if (e.changedTouches[i].identifier === joystickTouchId) {
+                updateJoystick(e.changedTouches[i]);
+            }
+        }
+    });
+
+    window.addEventListener('touchend', (e) => {
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            if (e.changedTouches[i].identifier === joystickTouchId) {
+                joystickActive = false;
+                joystickStick.style.transform = `translate(0px, 0px)`;
+                joystickVector = { x: 0, y: 0 };
+            }
+        }
+    });
+
+    function updateJoystick(touch) {
+        const rect = joystickZone.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        
+        let dx = touch.clientX - centerX;
+        let dy = touch.clientY - centerY;
+        const dist = Math.hypot(dx, dy);
+        const maxDist = rect.width / 2;
+
+        if (dist > maxDist) {
+            dx = (dx / dist) * maxDist;
+            dy = (dy / dist) * maxDist;
+        }
+
+        joystickStick.style.transform = `translate(${dx}px, ${dy}px)`;
+        joystickVector.x = dx / maxDist;
+        joystickVector.y = dy / maxDist;
+    }
+
+    function jumpPlayer(boost = false) {
+        if (isGrounded && !isRagdoll) {
+            velocity.y = boost ? 16 : 8.5;
+            isGrounded = false;
+            playSound(boost ? 'bounce' : 'jump');
+        }
+    }
+
+    function toggleRagdoll() {
+        isRagdoll = !isRagdoll;
+        const btnRagdoll = document.getElementById('ragdoll-label');
+        if (isRagdoll) {
+            btnRagdoll.innerText = 'Levantar';
+            playSound('thump');
+        } else {
+            btnRagdoll.innerText = 'Muñeca';
+        }
+    }
+
+    function triggerLocalChatBubble(msg) {
+        const texture = new THREE.CanvasTexture(createChatBubbleCanvas(msg));
+        localPlayerCat.chatSprite.material.map = texture;
+        localPlayerCat.chatSprite.visible = true;
+        setTimeout(() => {
+            localPlayerCat.chatSprite.visible = false;
+        }, 4500);
+    }
+
+    async function initFirebaseMultiplayer() {
+        try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+                await signInAnonymously(auth);
+            }
+
+            currentUserId = auth.currentUser ? auth.currentUser.uid : 'user_' + Math.random().toString(36).substring(2, 9);
+            
+            showToast("¡Conectado al Servidor Gatuno!");
+
+            // Load permanent user settings from Firestore if available
+            try {
+                const userDocRef = doc(db, 'artifacts', appId, 'users', currentUserId, 'settings', 'profile');
+                const userSnap = await getDoc(userDocRef);
+                if (userSnap.exists()) {
+                    const data = userSnap.data();
+                    if (data.name) {
+                        localPlayerName = data.name;
+                        document.getElementById('cat-name-input').value = localPlayerName;
+                    }
+                    if (data.specs) {
+                        catSpecs = Object.assign(catSpecs, data.specs);
+                        // Update UI Sliders to match loaded specs
+                        sliderScale.value = catSpecs.scale;
+                        sliderFat.value = catSpecs.fat;
+                        sliderWaist.value = catSpecs.waist;
+                        sliderLegs.value = catSpecs.legs;
+                        sliderTail.value = catSpecs.tail;
+                        if (sliderNeck) sliderNeck.value = catSpecs.neck;
+                        if (sliderHead) sliderHead.value = catSpecs.head;
+                        document.getElementById('color-body').value = catSpecs.colorBody;
+                        document.getElementById('color-accent').value = catSpecs.colorAccent;
+                        document.getElementById('color-eyes').value = catSpecs.colorEyes;
+                        document.getElementById('color-ears').value = catSpecs.colorEars;
+                        
+                        updateLiveCatSpecs();
+                    }
+                }
+            } catch(e) {
+                console.log("No previous Firestore settings, using default/localStorage.", e);
+            }
+
+            // Sync Local Player Position
+            const playerDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'players', currentUserId);
+            
+            setInterval(() => {
+                if (!currentUserId) return;
+                const pos = localPlayerCat.group.position;
+                setDoc(playerDocRef, {
+                    uid: currentUserId,
+                    name: localPlayerName,
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                    rotationY: localPlayerCat.group.rotation.y,
+                    isRunning: isRunning,
+                    isRagdoll: isRagdoll,
+                    specs: catSpecs,
+                    lastSeen: Date.now()
+                }, { merge: true }).catch(() => {});
+            }, 100);
+
+            // Listen to Other Players
+            const playersCol = collection(db, 'artifacts', appId, 'public', 'data', 'players');
+            onSnapshot(playersCol, (snapshot) => {
+                const now = Date.now();
+                let activeCount = 1;
+                const nearbyList = document.getElementById('nearby-players-list');
+                nearbyList.innerHTML = '';
+
+                snapshot.forEach((docSnap) => {
+                    const data = docSnap.data();
+                    if (data.uid === currentUserId) return;
+
+                    // Clean up inactive (> 20s)
+                    if (now - data.lastSeen > 20000) {
+                        if (otherPlayerMeshes[data.uid]) {
+                            scene.remove(otherPlayerMeshes[data.uid].group);
+                            delete otherPlayerMeshes[data.uid];
+                            delete otherPlayerData[data.uid];
+                        }
+                        return;
+                    }
+
+                    activeCount++;
+
+                    // Render player in nearby list
+                    const pDiv = document.createElement('div');
+                    pDiv.className = 'glass-panel p-2 rounded-xl flex justify-between items-center';
+                    pDiv.innerHTML = `
+                        <div class="flex items-center space-x-2">
+                            <i class="fa-solid fa-cat text-pink-500"></i>
+                            <span class="font-bold text-pink-800 text-xs">${data.name || 'Gatito'}</span>
+                        </div>
+                        <button class="pink-btn text-white px-2.5 py-1 rounded-lg text-[10px] font-bold add-friend-btn" data-id="${data.uid}" data-name="${data.name || 'Gatito'}">
+                            <i class="fa-solid fa-user-plus mr-1"></i> Agregar
+                        </button>
+                    `;
+                    nearbyList.appendChild(pDiv);
+
+                    // Create/update 3D mesh for player
+                    if (!otherPlayerMeshes[data.uid]) {
+                        const newCat = createCat3DMesh(data.specs || catSpecs, data.name || 'Gatito');
+                        scene.add(newCat.group);
+                        otherPlayerMeshes[data.uid] = newCat;
+                    }
+
+                    otherPlayerData[data.uid] = data;
+                });
+
+                document.getElementById('online-count').innerText = activeCount;
+
+                // Friend buttons setup
+                document.querySelectorAll('.add-friend-btn').forEach(btn => {
+                    btn.onclick = (e) => {
+                        const friendId = e.currentTarget.getAttribute('data-id');
+                        const friendName = e.currentTarget.getAttribute('data-name');
+                        addFriend(friendId, friendName);
+                    };
+                });
+            }, (error) => {
+                console.error("Firestore sync error:", error);
+            });
+
+            // Chat sync
+            const chatCol = collection(db, 'artifacts', appId, 'public', 'data', 'chat');
+            onSnapshot(chatCol, (snapshot) => {
+                const messagesContainer = document.getElementById('chat-messages');
+                messagesContainer.innerHTML = '<div class="text-pink-400 text-[11px] text-center italic my-1">¡Bienvenido al Mundo Rosa de Gatos!</div>';
+                
+                let msgs = [];
+                snapshot.forEach(docSnap => msgs.push(docSnap.data()));
+                msgs.sort((a, b) => a.timestamp - b.timestamp);
+
+                msgs.forEach(msg => {
+                    const msgDiv = document.createElement('div');
+                    msgDiv.className = 'chat-bubble p-2 rounded-xl bg-white/80 border border-pink-200 shadow-sm';
+                    msgDiv.innerHTML = `<span class="font-bold text-pink-700">${msg.author}:</span> <span class="text-pink-900">${msg.text}</span>`;
+                    messagesContainer.appendChild(msgDiv);
+                });
+                messagesContainer.scrollTop = messagesContainer.scrollHeight;
+            }, (error) => {
+                console.error("Chat sync error:", error);
+            });
+
+            loadFriends();
+
+        } catch (err) {
+            console.error("Firebase Auth Error: ", err);
+        }
+    }
+
+    async function addFriend(friendId, friendName) {
+        if (!currentUserId) return;
+        playerFriends.add(friendName);
+        showToast(`¡${friendName} agregado a tus amigos!`);
+        
+        try {
+            await setDoc(doc(db, 'artifacts', appId, 'users', currentUserId, 'friends', friendId), {
+                friendId: friendId,
+                name: friendName,
+                addedAt: Date.now()
+            });
+            loadFriends();
+        } catch(e) {}
+    }
+
+    async function loadFriends() {
+        if (!currentUserId) return;
+        const friendsCol = collection(db, 'artifacts', appId, 'users', currentUserId, 'friends');
+        onSnapshot(friendsCol, (snapshot) => {
+            const listContainer = document.getElementById('friends-list');
+            listContainer.innerHTML = '';
+            if (snapshot.empty) {
+                listContainer.innerHTML = '<div class="text-pink-400 text-center py-2 italic">No tienes amigos guardados aún.</div>';
+                return;
+            }
+            snapshot.forEach(docSnap => {
+                const data = docSnap.data();
+                const item = document.createElement('div');
+                item.className = 'glass-panel p-2 rounded-xl flex justify-between items-center';
+                item.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <i class="fa-solid fa-heart text-rose-500"></i>
+                        <span class="font-bold text-pink-800 text-xs">${data.name}</span>
+                    </div>
+                    <span class="text-[10px] text-emerald-600 font-bold bg-emerald-100 px-2 py-0.5 rounded-full">Amigo</span>
+                `;
+                listContainer.appendChild(item);
+            });
+        }, () => {});
+    }
+
+    async function sendChatMessage() {
+        const input = document.getElementById('chat-input');
+        const text = input.value.trim();
+        if (!text) return;
+
+        input.value = '';
+        triggerLocalChatBubble(text);
+        playSound('click');
+
+        if (currentUserId) {
+            try {
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'chat'), {
+                    author: localPlayerName,
+                    text: text,
+                    timestamp: Date.now()
+                });
+            } catch(e) {}
+        }
+    }
+
+    function showToast(msg) {
+        const toast = document.getElementById('toast-notification');
+        document.getElementById('toast-message').innerText = msg;
+        toast.classList.remove('opacity-0', 'translate-y-[-20px]');
+        toast.classList.add('opacity-100', 'translate-y-0');
+        setTimeout(() => {
+            toast.classList.remove('opacity-100', 'translate-y-0');
+            toast.classList.add('opacity-0', 'translate-y-[-20px]');
+        }, 3000);
+    }
+
+    document.getElementById('btn-sound').addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        const icon = document.getElementById('sound-icon');
+        icon.className = soundEnabled ? 'fa-solid fa-volume-high text-pink-500' : 'fa-solid fa-volume-xmark text-pink-400';
+        showToast(soundEnabled ? "Sonido Activado" : "Sonido Silenciado");
+    });
+
+    document.getElementById('btn-speed').addEventListener('click', () => {
+        isRunning = !isRunning;
+        document.getElementById('speed-label').innerText = isRunning ? 'Correr' : 'Caminar';
+        document.getElementById('speed-icon').className = isRunning ? 'fa-solid fa-person-running text-lg text-pink-500 mb-0.5' : 'fa-solid fa-person-walking text-lg text-pink-500 mb-0.5';
+    });
+
+    document.getElementById('btn-jump').addEventListener('click', () => jumpPlayer(false));
+    document.getElementById('btn-meow').addEventListener('click', () => {
+        playSound('meow');
+        triggerLocalChatBubble("¡Miau!");
+    });
+    document.getElementById('btn-ragdoll').addEventListener('click', toggleRagdoll);
+
+    // Emotes
+    const emotesPanel = document.getElementById('emotes-panel');
+    document.getElementById('btn-emotes-toggle').addEventListener('click', () => {
+        emotesPanel.classList.toggle('hidden');
+    });
+
+    document.querySelectorAll('.emote-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            currentEmote = e.currentTarget.getAttribute('data-emote');
+            emoteTimer = 3.0;
+            emotesPanel.classList.add('hidden');
+            if (currentEmote === 'purr') {
+                playSound('meow');
+                triggerLocalChatBubble("Purrrrr... ❤️");
+            } else if (currentEmote === 'dance') {
+                triggerLocalChatBubble("🕺 ¡Bailando!");
+            } else if (currentEmote === 'sleep') {
+                triggerLocalChatBubble("Zzz... 😴");
+            } else if (currentEmote === 'spin') {
+                triggerLocalChatBubble("🌀 ¡Giro!");
+            }
+        });
+    });
+
+    // Chat Panel Toggle
+    const chatPanel = document.getElementById('chat-panel');
+    document.getElementById('btn-chat-toggle').addEventListener('click', () => {
+        chatPanel.classList.toggle('hidden');
+    });
+    document.getElementById('chat-close').addEventListener('click', () => {
+        chatPanel.classList.add('hidden');
+    });
+    document.getElementById('chat-send').addEventListener('click', sendChatMessage);
+    document.getElementById('chat-input').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendChatMessage();
+    });
+
+    // Customization Modal Handlers
+    const customModal = document.getElementById('custom-modal');
+    document.getElementById('btn-custom').addEventListener('click', () => customModal.classList.remove('hidden'));
+    document.getElementById('custom-close').addEventListener('click', () => customModal.classList.add('hidden'));
+
+    // Accessories selector buttons
+    document.querySelectorAll('.acc-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            document.querySelectorAll('.acc-btn').forEach(b => b.classList.remove('border-pink-500', 'bg-pink-100'));
+            const target = e.currentTarget;
+            target.classList.add('border-pink-500', 'bg-pink-100');
+            catSpecs.accessory = target.getAttribute('data-acc');
+            updateLiveCatSpecs();
+        });
+    });
+
+    // Live Sliders
+    const sliderScale = document.getElementById('slider-scale');
+    const sliderFat = document.getElementById('slider-fat');
+    const sliderWaist = document.getElementById('slider-waist');
+    const sliderLegs = document.getElementById('slider-legs');
+    const sliderTail = document.getElementById('slider-tail');
+    const sliderNeck = document.getElementById('slider-neck');
+    const sliderHead = document.getElementById('slider-head');
+
+    function updateLiveCatSpecs() {
+        catSpecs.scale = parseFloat(sliderScale.value);
+        catSpecs.fat = parseFloat(sliderFat.value);
+        catSpecs.waist = parseFloat(sliderWaist.value);
+        catSpecs.legs = parseFloat(sliderLegs.value);
+        catSpecs.tail = parseFloat(sliderTail.value);
+        if (sliderNeck) catSpecs.neck = parseFloat(sliderNeck.value);
+        if (sliderHead) catSpecs.head = parseFloat(sliderHead.value);
+
+        catSpecs.colorBody = document.getElementById('color-body').value;
+        catSpecs.colorAccent = document.getElementById('color-accent').value;
+        catSpecs.colorEyes = document.getElementById('color-eyes').value;
+        catSpecs.colorEars = document.getElementById('color-ears').value;
+
+        document.getElementById('val-scale').innerText = catSpecs.scale.toFixed(2) + 'x';
+        document.getElementById('val-fat').innerText = catSpecs.fat.toFixed(2) + 'x';
+        document.getElementById('val-waist').innerText = catSpecs.waist.toFixed(2) + 'x';
+        document.getElementById('val-legs').innerText = catSpecs.legs.toFixed(2) + 'x';
+        document.getElementById('val-tail').innerText = catSpecs.tail.toFixed(2) + 'x';
+        if (document.getElementById('val-neck')) document.getElementById('val-neck').innerText = catSpecs.neck.toFixed(2) + 'x';
+        if (document.getElementById('val-head')) document.getElementById('val-head').innerText = catSpecs.head.toFixed(2) + 'x';
+
+        // Re-render local cat model
+        const currentPos = localPlayerCat.group.position.clone();
+        const currentRot = localPlayerCat.group.rotation.y;
+        scene.remove(localPlayerCat.group);
+        localPlayerCat = createCat3DMesh(catSpecs, localPlayerName);
+        localPlayerCat.group.position.copy(currentPos);
+        localPlayerCat.group.rotation.y = currentRot;
+        scene.add(localPlayerCat.group);
+    }
+
+    [sliderScale, sliderFat, sliderWaist, sliderLegs, sliderTail, sliderNeck, sliderHead].forEach(s => s && s.addEventListener('input', updateLiveCatSpecs));
+    ['color-body', 'color-accent', 'color-eyes', 'color-ears'].forEach(id => document.getElementById(id).addEventListener('input', updateLiveCatSpecs));
+
+    // Camera Zoom Controls (+ and -)
+    document.getElementById('btn-zoom-in').addEventListener('click', () => {
+        cameraDistance = Math.max(3, cameraDistance - 1.8);
+        playSound('click');
+    });
+
+    document.getElementById('btn-zoom-out').addEventListener('click', () => {
+        cameraDistance = Math.min(30, cameraDistance + 1.8);
+        playSound('click');
+    });
+
+    document.getElementById('custom-save').addEventListener('click', async () => {
+        localPlayerName = document.getElementById('cat-name-input').value.trim() || 'Gatito';
+        updateLiveCatSpecs();
+        try {
+            localStorage.setItem('gatos_rosa_name', localPlayerName);
+            localStorage.setItem('gatos_rosa_specs', JSON.stringify(catSpecs));
+
+            // Permanently save settings to Firestore per user
+            if (currentUserId) {
+                await setDoc(doc(db, 'artifacts', appId, 'users', currentUserId, 'settings', 'profile'), {
+                    name: localPlayerName,
+                    specs: catSpecs,
+                    updatedAt: Date.now()
+                }, { merge: true });
+            }
+        } catch(e) {}
+        customModal.classList.add('hidden');
+        showToast("¡Ajustes guardados permanentemente!");
+    });
+
+    // Friends Modal
+    const friendsModal = document.getElementById('friends-modal');
+    document.getElementById('btn-friends').addEventListener('click', () => friendsModal.classList.remove('hidden'));
+    document.getElementById('friends-close').addEventListener('click', () => friendsModal.classList.add('hidden'));
+
+    let clock = new THREE.Clock();
+    let moveAnimTime = 0;
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        const delta = clock.getDelta();
+        const time = clock.getElapsedTime();
+
+        // Realistic Celestial Orbit & Day/Night Transition
+        sunMoonGroup.rotation.z = time * 0.04;
+        const sunPos = new THREE.Vector3();
+        sunMesh.getWorldPosition(sunPos);
+        
+        // Calculate Day/Night Lighting Interpolation
+        const sunNormalizedY = Math.max(-1, Math.min(1, sunPos.y / 150));
+        
+        if (sunPos.y > 0) {
+            isNightMode = false;
+            document.getElementById('time-of-day').innerHTML = '<i class="fa-solid fa-sun text-amber-500"></i> Día';
+            
+            // Daytime lighting
+            const dayRatio = sunNormalizedY;
+            ambientLight.intensity = THREE.MathUtils.lerp(0.3, 0.9, dayRatio);
+            sunLight.intensity = THREE.MathUtils.lerp(0.2, 1.2, dayRatio);
+            sunLight.color.setHSL(0.1, 0.6, 0.9);
+
+            scene.background.set('#fbcfe8');
+            scene.fog.color.set('#fbcfe8');
+        } else {
+            isNightMode = true;
+            document.getElementById('time-of-day').innerHTML = '<i class="fa-solid fa-moon text-indigo-400"></i> Noche';
+            
+            // Nighttime lighting (Oscurecer intensamente y tono azul/violáceo)
+            const nightRatio = Math.abs(sunNormalizedY);
+            ambientLight.intensity = THREE.MathUtils.lerp(0.3, 0.12, nightRatio);
+            sunLight.intensity = THREE.MathUtils.lerp(0.2, 0.08, nightRatio);
+            sunLight.color.setHSL(0.6, 0.7, 0.4);
+
+            scene.background.set('#1e1b4b');
+            scene.fog.color.set('#1e1b4b');
+        }
+
+        // Ambient Sound Loop Update
+        updateAmbientSound(time);
+
+        // Movement Input
+        let moveX = 0;
+        let moveZ = 0;
+
+        if (keys['KeyW'] || keys['ArrowUp']) moveZ -= 1;
+        if (keys['KeyS'] || keys['ArrowDown']) moveZ += 1;
+        if (keys['KeyA'] || keys['ArrowLeft']) moveX -= 1;
+        if (keys['KeyD'] || keys['ArrowRight']) moveX += 1;
+
+        if (joystickVector.x !== 0 || joystickVector.y !== 0) {
+            moveX = joystickVector.x;
+            moveZ = joystickVector.y;
+        }
+
+        const inputLen = Math.hypot(moveX, moveZ);
+        if (inputLen > 0 && !isRagdoll) {
+            const moveAngle = Math.atan2(moveX, moveZ) + cameraAngleX;
+            const speed = (isRunning ? 12 : 6) * catSpecs.scale;
+
+            localPlayerCat.group.position.x += Math.sin(moveAngle) * speed * delta;
+            localPlayerCat.group.position.z += Math.cos(moveAngle) * speed * delta;
+
+            // Rotation toward target direction
+            const targetRot = moveAngle;
+            let diff = targetRot - localPlayerCat.group.rotation.y;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            localPlayerCat.group.rotation.y += diff * 0.18;
+
+            moveAnimTime += delta * (isRunning ? 18 : 11);
+        }
+
+        // Gravity & Jump Physics
+        const currentGroundY = getTerrainHeight(localPlayerCat.group.position.x, localPlayerCat.group.position.z);
+        velocity.y -= 22 * delta;
+        localPlayerCat.group.position.y += velocity.y * delta;
+
+        if (localPlayerCat.group.position.y <= currentGroundY) {
+            localPlayerCat.group.position.y = currentGroundY;
+            velocity.y = 0;
+            isGrounded = true;
+        }
+
+        // Trampoline Collision & Bounce
+        trampolines.forEach(t => {
+            const dist = Math.hypot(localPlayerCat.group.position.x - t.x, localPlayerCat.group.position.z - t.z);
+            if (dist < t.radius && localPlayerCat.group.position.y <= t.height + 0.3) {
+                jumpPlayer(true); // Super bounce!
+            }
+        });
+
+        // Rolling Yarn Balls Interaction
+        rollingYarnBalls.forEach(yb => {
+            const dist = Math.hypot(localPlayerCat.group.position.x - yb.mesh.position.x, localPlayerCat.group.position.z - yb.mesh.position.z);
+            if (dist < yb.radius + 0.8) {
+                const pushDir = new THREE.Vector3().subVectors(yb.mesh.position, localPlayerCat.group.position).normalize();
+                yb.velocity.addScaledVector(pushDir, 5 * delta);
+            }
+
+            // Apply friction & movement to yarn ball
+            yb.mesh.position.addScaledVector(yb.velocity, delta * 5);
+            const ballGroundY = getTerrainHeight(yb.mesh.position.x, yb.mesh.position.z) + yb.radius;
+            yb.mesh.position.y = ballGroundY;
+            yb.mesh.rotation.x += yb.velocity.z * delta * 2;
+            yb.mesh.rotation.z -= yb.velocity.x * delta * 2;
+            yb.velocity.multiplyScalar(0.95); // Friction
+        });
+
+        // Fish Collectibles Collision
+        collectibles.forEach((c, idx) => {
+            if (c.mesh) {
+                c.mesh.rotation.y += delta * c.rotSpeed;
+                const groundY = getTerrainHeight(c.mesh.position.x, c.mesh.position.z);
+                c.mesh.position.y = groundY + 1.2 + Math.sin(time * 3 + idx) * 0.2;
+
+                const dist = localPlayerCat.group.position.distanceTo(c.mesh.position);
+                if (dist < 1.5) {
+                    playSound('coin');
+                    scoreCoins += 10;
+                    document.getElementById('score-count').innerText = scoreCoins;
+                    try { localStorage.setItem('gatos_rosa_score', scoreCoins); } catch(e) {}
+                    
+                    // Reposition collectible
+                    const newX = (Math.random() - 0.5) * 220;
+                    const newZ = (Math.random() - 0.5) * 220;
+                    c.mesh.position.set(newX, getTerrainHeight(newX, newZ) + 1.2, newZ);
+                    showToast("¡Atrapaste un Pescadito Dorado! +10 🐟");
+                }
+            }
+        });
+
+        // Handle Emotes & Animations
+        if (emoteTimer > 0) {
+            emoteTimer -= delta;
+            if (currentEmote === 'spin') {
+                localPlayerCat.group.rotation.y += delta * 12;
+            } else if (currentEmote === 'dance') {
+                localPlayerCat.torso.rotation.z = Math.sin(time * 12) * 0.25;
+            } else if (currentEmote === 'sleep') {
+                localPlayerCat.torso.rotation.x = -Math.PI / 2;
+                localPlayerCat.torso.position.y = 0.2;
+            }
+            if (emoteTimer <= 0) currentEmote = null;
+        } else if (isRagdoll) {
+            localPlayerCat.torso.rotation.x = -Math.PI / 2;
+            localPlayerCat.torso.rotation.z = 0;
+            localPlayerCat.torso.position.y = 0.3;
+            localPlayerCat.legs.forEach(p => p.rotation.x = Math.PI / 4);
+        } else {
+            localPlayerCat.torso.rotation.x = 0;
+            localPlayerCat.torso.rotation.z = 0;
+            localPlayerCat.torso.position.y = 0.9 * catSpecs.legs;
+
+            if (inputLen > 0) {
+                // Leg Swing Walking Cycle
+                localPlayerCat.legs[0].rotation.x = Math.sin(moveAnimTime) * 0.65;
+                localPlayerCat.legs[1].rotation.x = -Math.sin(moveAnimTime) * 0.65;
+                localPlayerCat.legs[2].rotation.x = -Math.sin(moveAnimTime) * 0.65;
+                localPlayerCat.legs[3].rotation.x = Math.sin(moveAnimTime) * 0.65;
+            } else {
+                localPlayerCat.legs.forEach(p => p.rotation.x = 0);
+            }
+        }
+
+        // Tail Wiggle
+        localPlayerCat.tail.rotation.y = Math.sin(time * 3.5) * 0.35;
+
+        // Smooth Third-Person Camera Tracking
+        let camX = localPlayerCat.group.position.x + Math.sin(cameraAngleX) * cameraDistance * Math.cos(cameraAngleY);
+        let camY = localPlayerCat.group.position.y + Math.sin(cameraAngleY) * cameraDistance + 1.5;
+        let camZ = localPlayerCat.group.position.z + Math.cos(cameraAngleX) * cameraDistance * Math.cos(cameraAngleY);
+
+        // Prevenir que la cámara atraviese las colinas/montañas
+        const minCamY = getTerrainHeight(camX, camZ) + 0.8;
+        if (camY < minCamY) camY = minCamY;
+
+        camera.position.set(camX, camY, camZ);
+        camera.lookAt(
+            localPlayerCat.group.position.x,
+            localPlayerCat.group.position.y + 1.2,
+            localPlayerCat.group.position.z
+        );
+
+        // Interpolate Networked Other Players
+        Object.keys(otherPlayerMeshes).forEach(uid => {
+            const mesh = otherPlayerMeshes[uid];
+            const data = otherPlayerData[uid];
+            if (data && mesh) {
+                mesh.group.position.lerp(new THREE.Vector3(data.x, data.y, data.z), 0.2);
+                mesh.group.rotation.y = data.rotationY || 0;
+
+                if (data.isRagdoll) {
+                    mesh.torso.rotation.x = -Math.PI / 2;
+                    mesh.torso.position.y = 0.3;
+                } else {
+                    mesh.torso.rotation.x = 0;
+                }
+            }
+        });
+
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    window.onload = () => {
+        initFirebaseMultiplayer();
+        animate();
+    };
+</script>
+</body>
+</html>

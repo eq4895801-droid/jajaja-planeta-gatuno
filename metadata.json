@@ -1,0 +1,6 @@
+{
+  "name": "Planeta Gatuno 3D",
+  "description": "Mundo esférico 3D multijugador con gravedad planetaria, gatos únicos permanentes, ciclo realista día/noche y nubes dinámicas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

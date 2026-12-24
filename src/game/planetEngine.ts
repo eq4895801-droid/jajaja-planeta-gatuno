@@ -1,0 +1,5796 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type {
+  CatDNA,
+  CatGender,
+  CatStats,
+  CatVoiceDNA,
+  ChatMessage,
+  DroppedItemState,
+  EmoteType,
+  FriendEntry,
+  FruitKind,
+  HeldItemState,
+  PlayerNetState,
+  QuatTuple,
+  SavedPlayerRecord,
+  SeesawNetState,
+  ShipNetState,
+  SurfaceType,
+  SwingNetState,
+  Vec3Tuple,
+  WorldClockState,
+  YarnBallNetState,
+} from '../shared/types';
+import {
+  GRAVITY_ACCEL,
+  MOON_GRAVITY_ACCEL,
+  MOON_GRAVITY_RANGE,
+  MOON_RADIUS,
+  PLANET_RADIUS,
+  SHIP_DECK_Y,
+  SHIP_GRAVITY_ACCEL,
+  SHIP_GRAVITY_MAX_ALT,
+  SHIP_HULL_HALF_L,
+  SHIP_HULL_HALF_W,
+  SUN_RADIUS,
+  computeCatGrowthScale,
+  formatCatAgeSpanish,
+  generatePlanetProps,
+  getCatLifeStageLabel,
+  getPlanetElevation,
+  getPlanetSurfaceRadius,
+  getPlanetTerrainNormal,
+  getSurfaceTypeAt,
+  sampleSummerYellowPatch,
+} from '../shared/planetMath';
+import {
+  createBarkTexture,
+  createBlossomTexture,
+  createBrushedGoldTextureSet,
+  createBurgundyLacquerTextureSet,
+  createBurgundyPinkSpotSlideTextureSet,
+  createContactShadowTexture,
+  createDarkPinkMetalTextureSet,
+  createDeckPlankTextureSet,
+  createRealisticTerrainTextures,
+  createRopeTextureSet,
+  createShipDeckTextureSet,
+  createShipMetalTextureSet,
+  createWoodTexture,
+  createYarnTexture,
+  type PlaygroundPBRSet,
+} from './textures';
+import {
+  buildDualSlideTowerModel,
+  buildSeesawModel,
+  buildTripleSwingModel,
+  createPlaygroundMaterials,
+  type SeesawBuildResult,
+  type SlideTowerBuildResult,
+  type SwingBuildResult,
+} from './playgroundBuilders';
+import {
+  buildDarkPinkShipModel,
+  SHIP_SEAT_LOCAL_COORDS,
+  type ShipBuildResult,
+} from './shipBuilder';
+import {
+  buildUniqueCatRig,
+  disposeCatRig,
+  setCatHeldItem,
+  triggerCatMeowAnimation,
+  updateCatNametag,
+  updateCatAnimation,
+  updateCatChatBubble,
+  type CatRig,
+} from './catMesh';
+import { RealisticSkyAndClouds, type SkyTelemetry } from './skyAndClouds';
+import { PlanetAudioEngine } from './audio';
+import {
+  MultiplayerClient,
+  generateLocalCatDNA,
+  loadFriendsBackup,
+  loadLocalPlayerRecord,
+  loadStatsBackup,
+  saveFriendsBackup,
+  saveLocalPlayerRecord,
+  saveStatsBackup,
+} from './multiplayer';
+
+export interface InteractPrompt {
+  kind: 'tree_fruit' | 'potato_plant' | 'dropped_item';
+  label: string;       // e.g. 'Quitar' or 'Recoger'
+  itemName: string;    // e.g. 'Durazno', 'Cerezas', 'Ciruela', 'Papa'
+  targetId: number | string;
+}
+
+export interface PlaygroundUIState {
+  ridingSeesaw: {
+    id: number;
+    side: 'A' | 'B';
+    seatIdx: number;
+    countA: number;
+    countB: number;
+    statusMessage: string | null;
+    isBalanced: boolean;
+  } | null;
+  ridingSwing: {
+    id: number;
+    level: 0 | 1 | 2;
+    seatIdx: number;
+  } | null;
+  isSliding: boolean;
+  nearbySeesaw: { id: number; side: 'A' | 'B' } | null;
+  nearbySwing: { id: number; availableLevels: Array<0 | 1 | 2> } | null;
+  nearbySlide: { towerId: number; slideIdx: 0 | 1; kind: 'curved' | 'straight' } | null;
+  ridingShip: {
+    id: number;
+    seatIdx: number;
+    isDriver: boolean;
+    altitude: number;
+    isInSpace: boolean;
+  } | null;
+  nearbyShip: {
+    id: number;
+    closestPassengerSeat: number | null;
+    driverAvailable: boolean;
+  } | null;
+}
+
+export interface HudSnapshot {
+  connected: boolean;
+  onlineCount: number;
+  selfDNA: CatDNA | null;
+  needsGenderChoice: boolean;
+  phaseLabel: SkyTelemetry['phaseLabel'];
+  cloudLabel: SkyTelemetry['cloudLabel'];
+  seasonLabel: SkyTelemetry['seasonLabel'];
+  isNight: boolean;
+  isRunning: boolean;
+  isRagdoll: boolean;
+  isClimbingTree: boolean;
+  isFainted: boolean;
+  faintSecondsLeft: number;
+  soundEnabled: boolean;
+  surface: SurfaceType;
+  ageText: string;
+  lifeStageLabel: string;
+  growthScale: number;
+  stats: CatStats;
+  heldItem: HeldItemState | null;
+  interactPrompt: InteractPrompt | null;
+  playgroundUI: PlaygroundUIState;
+  friends: FriendEntry[];
+  nearbyPlayers: Array<{ playerId: string; name: string; primaryColor: string }>;
+  chatMessages: ChatMessage[];
+  lastSavedAt: number | null;
+}
+
+interface TreeCollider {
+  id: number;
+  dir: THREE.Vector3;
+  baseRadius: number;
+  trunkRadius: number;
+  trunkHeight: number;
+  summerFruitKind: FruitKind;
+  winterFruitKind: FruitKind;
+  fruitKind: FruitKind;
+  summerFruitGroup: THREE.Group;
+  winterFruitGroup: THREE.Group;
+  fruitGroup: THREE.Group;
+  fruitReadyAtMs: number;
+}
+
+interface CanopyLobeBaseData {
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  hueShift: number;
+  lobeIdx: number;
+  dropPhase: number;
+}
+
+interface FallingLeafState {
+  offsetX: number;
+  offsetZ: number;
+  height: number;
+  speedDown: number;
+  swayPhase: number;
+  swayAmp: number;
+  rotSpeedX: number;
+  rotSpeedY: number;
+  rotSpeedZ: number;
+  scale: number;
+}
+
+interface PotatoPlantEntity {
+  id: number;
+  dir: THREE.Vector3;
+  baseRadius: number;
+  plantGroup: THREE.Group;
+  tuberGroup: THREE.Group;
+  readyAtMs: number;
+}
+
+interface DroppedWorldEntity {
+  data: DroppedItemState;
+  group: THREE.Group;
+}
+
+interface ClimbSequenceState {
+  phase: 'approach' | 'climb_up' | 'bite' | 'climb_down';
+  treeIdx: number;
+  approachDir: THREE.Vector3;
+  trunkInwardDir: THREE.Vector3;
+  progress: number;
+  climbPhase: number;
+  timer: number;
+  pluckedSent: boolean;
+}
+
+interface RockCollider {
+  dir: THREE.Vector3;
+  worldCenter: THREE.Vector3;
+  radius: number;
+}
+
+interface TrampolineCollider {
+  dir: THREE.Vector3;
+  baseRadius: number;
+  surfaceRadius: number;
+  radius: number;
+  heightOffset: number;
+  matMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  deflection: number;
+  deflectionVel: number;
+  rimShake: number;
+  rimShakeVel: number;
+}
+
+interface TowerCollider {
+  dir: THREE.Vector3;
+  baseRadius: number;
+  pillarRadius: number;
+  height: number;
+  platformRadius: number;
+  platformThickness: number;
+}
+
+interface YarnEntity {
+  id: number;
+  radius: number;
+  mesh: THREE.Mesh;
+  shadow: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  quat: THREE.Quaternion;
+  dirtyTimer: number;
+}
+
+interface SeesawEntity {
+  id: number;
+  dir: THREE.Vector3;
+  yaw: number;
+  baseRadius: number;
+  beamHalfLength: number;
+  pivotHeight: number;
+  basePos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  invQuat: THREE.Quaternion;
+  sideAWorld: THREE.Vector3;
+  sideBWorld: THREE.Vector3;
+  model: SeesawBuildResult;
+  state: SeesawNetState;
+  displayAngle: number;
+}
+
+interface SwingEntity {
+  id: number;
+  dir: THREE.Vector3;
+  yaw: number;
+  baseRadius: number;
+  width: number;
+  levelHeights: [number, number, number];
+  basePos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  invQuat: THREE.Quaternion;
+  model: SwingBuildResult;
+  state: SwingNetState;
+  displayAngles: number[];
+  displayAngVels: number[];
+}
+
+interface SlideTowerEntity {
+  id: number;
+  dir: THREE.Vector3;
+  yaw: number;
+  baseRadius: number;
+  platformHeight: number;
+  platformSize: number;
+  basePos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  invQuat: THREE.Quaternion;
+  model: SlideTowerBuildResult;
+  slideEntryWorld: [THREE.Vector3, THREE.Vector3];
+}
+
+interface ShipEntity {
+  id: number;
+  baseRadius: number;
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  invQuat: THREE.Quaternion;
+  vel: THREE.Vector3;
+  prevPos: THREE.Vector3;
+  prevQuat: THREE.Quaternion;
+  invPrevQuat: THREE.Quaternion;
+  targetPos: THREE.Vector3;
+  targetQuat: THREE.Quaternion;
+  seats: Array<string | null>;
+  thrustUp: boolean;
+  thrustDown: boolean;
+  isInSpace: boolean;
+  bankPitch: number;
+  bankRoll: number;
+  yokeAngle: number;
+  model: ShipBuildResult;
+}
+
+interface RemotePlayerEntity {
+  playerId: string;
+  rig: CatRig;
+  targetPos: THREE.Vector3;
+  targetQuat: THREE.Quaternion;
+  currentPos: THREE.Vector3;
+  currentQuat: THREE.Quaternion;
+  vel: THREE.Vector3;
+  speed: number;
+  isGrounded: boolean;
+  isRunning: boolean;
+  isRagdoll: boolean;
+  isClimbingTree: boolean;
+  isFainted: boolean;
+  isSitting: boolean;
+  isSliding: boolean;
+  climbPhase: number;
+  emote: EmoteType | null;
+  emoteTimeLeft: number;
+  surface: SurfaceType;
+  heldItem: HeldItemState | null;
+  stats?: CatStats;
+  lastServerTime: number;
+}
+
+const DEFAULT_STATS: CatStats = {
+  energy: 100,
+  strength: 10,
+  staminaAdaptation: 0,
+  resistance: 0,
+  hp: 100,
+  fightsCount: 0,
+  distanceRunM: 0,
+  jumpsCount: 0,
+  hillClimbM: 0,
+};
+
+const FRUIT_NAMES: Record<FruitKind, string> = {
+  cherry: 'Cerezas',
+  peach: 'Durazno',
+  plum: 'Ciruela',
+  orange: 'Naranja',
+  lemon: 'Limón',
+};
+
+const SPRING_FRUIT_KINDS: FruitKind[] = ['cherry', 'peach', 'plum'];
+const WINTER_CITRUS_KINDS: FruitKind[] = ['orange', 'lemon'];
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    const lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export class PlanetGameEngine {
+  private readonly container: HTMLElement;
+  private readonly onHudUpdate: (snapshot: HudSnapshot) => void;
+  private readonly onToast: (msg: string) => void;
+
+  private readonly isSoftwareGl: boolean;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly sky: RealisticSkyAndClouds;
+  private readonly audio = new PlanetAudioEngine();
+  private readonly multiplayer: MultiplayerClient;
+
+  private readonly maxAnisotropy: number;
+  private readonly contactShadowTex: THREE.CanvasTexture;
+
+  // World colliders & dynamic entities
+  private readonly treeColliders: TreeCollider[] = [];
+  private readonly potatoPlants: PotatoPlantEntity[] = [];
+  private readonly droppedWorldItems = new Map<string, DroppedWorldEntity>();
+  private readonly rockColliders: RockCollider[] = [];
+  private readonly trampolineColliders: TrampolineCollider[] = [];
+  private readonly towerColliders: TowerCollider[] = [];
+  private readonly seesawEntities = new Map<number, SeesawEntity>();
+  private readonly swingEntities = new Map<number, SwingEntity>();
+  private readonly slideTowerEntities: SlideTowerEntity[] = [];
+  private readonly shipEntities = new Map<number, ShipEntity>();
+  private shipMetalPbr: PlaygroundPBRSet | null = null;
+  private shipDeckPbr: PlaygroundPBRSet | null = null;
+  private readonly yarnEntities = new Map<number, YarnEntity>();
+  private readonly remotePlayers = new Map<string, RemotePlayerEntity>();
+
+  // Seasonal terrain, foliage, falling leaves & winter rain state
+  private planetGeo: THREE.SphereGeometry | null = null;
+  private baseTerrainColors: Float32Array | null = null;
+  private terrainUnitDirs: Float32Array | null = null;
+  private terrainSurfaceMask: Uint8Array | null = null;
+  private lastTerrainYellow = -1;
+  private lastTerrainYear = -1;
+  private lastTerrainRain = -1;
+  private canopyInst: THREE.InstancedMesh | null = null;
+  private canopyLobeData: CanopyLobeBaseData[] = [];
+  private lastTreeBare = -1;
+  private lastTreeAutumn = -1;
+  private lastTreeHeat = -1;
+  private lastUseWinterCitrus = false;
+  private lastPotatoesActive = true;
+
+  private fallingLeafInst: THREE.InstancedMesh | null = null;
+  private fallingLeafStates: FallingLeafState[] = [];
+  private rainLines: THREE.LineSegments | null = null;
+  private rainPosAttr: THREE.BufferAttribute | null = null;
+  private rainDropSeeds: Array<{ ox: number; oz: number; h: number; speed: number; len: number }> = [];
+  private readonly _leafDummy = new THREE.Object3D();
+  private readonly _seasonColA = new THREE.Color();
+  private readonly _seasonColB = new THREE.Color();
+  private readonly _seasonColC = new THREE.Color();
+  private readonly _terrainYellowCol = new THREE.Color('#c2a552');
+  private readonly _terrainWinterTint = new THREE.Color('#7a8286');
+  private readonly _tangentX = new THREE.Vector3();
+  private readonly _tangentZ = new THREE.Vector3();
+
+  // Local player physics state (spherical coordinates via parallel transport!)
+  private localRig: CatRig | null = null;
+  private readonly playerPos = new THREE.Vector3(0, PLANET_RADIUS + 2, 0);
+  private readonly playerUp = new THREE.Vector3(0, 1, 0);
+  private readonly playerForward = new THREE.Vector3(0, 0, 1);
+  private readonly playerVel = new THREE.Vector3(0, 0, 0);
+  private isGrounded = true;
+  private isRunning = false;
+  private isRagdoll = false;
+  private currentEmote: EmoteType | null = null;
+  private emoteTimeLeft = 0;
+  private currentSurface: SurfaceType = 'dirt';
+  private lastContactWasTrampoline = false;
+  private activeTrampolineIdx: number | null = null;
+  private wasGroundedPrev = true;
+  private coyoteTimeLeft = 0;
+  private exhaustedFromRun = false;
+
+  // Foraging, climbing, combat, stamina & growth state
+  private selfStats: CatStats = { ...DEFAULT_STATS };
+  private heldItem: HeldItemState | null = null;
+  private interactPrompt: InteractPrompt | null = null;
+  private climbState: ClimbSequenceState | null = null;
+  private biteAnimTimer = 0;
+  private faintTimeLeft = 0;
+  private lastScratchLocalMs = 0;
+  private ragdollRecoverTimer = 0;
+
+  // Playground riding, sliding & contextual proximity state
+  private activeSeesawRide: { id: number; side: 'A' | 'B'; seatIdx: number } | null = null;
+  private activeSwingRide: { id: number; level: 0 | 1 | 2; seatIdx: number } | null = null;
+  private activeSlideRide: { towerId: number; slideIdx: 0 | 1; distAlong: number; speed: number } | null = null;
+  private nearbySeesaw: { id: number; side: 'A' | 'B' } | null = null;
+  private nearbySwing: { id: number; availableLevels: Array<0 | 1 | 2> } | null = null;
+  private nearbySlide: { towerId: number; slideIdx: 0 | 1; kind: 'curved' | 'straight' } | null = null;
+  private isOnSlideDeck = false;
+
+  // Open-top 7-seat hover-ship state
+  private activeShipRide: { id: number; seatIdx: number; isDriver: boolean } | null = null;
+  private nearbyShip: {
+    id: number;
+    closestPassengerSeat: number | null;
+    driverAvailable: boolean;
+  } | null = null;
+  private standingOnShipId: number | null = null;
+  private shipThrustUp = false;
+  private shipThrustDown = false;
+  private lastShipNetSendMs = 0;
+  private lastRosterRequestMs = 0;
+  private lastPeriodicRosterMs = 0;
+  private statsDirty = false;
+  private lastStatsSyncMs = 0;
+  private lastGrowthCheckMs = 0;
+  private prevRadialForClimb = PLANET_RADIUS;
+
+  // Camera state relative to spherical local frame
+  private readonly camForwardBasis = new THREE.Vector3(0, 0, 1);
+  private camPitch = 0.34;
+  private camDist = 9.5;
+  private camCurrentPos = new THREE.Vector3(0, PLANET_RADIUS + 10, -10);
+  private camLookTarget = new THREE.Vector3(0, PLANET_RADIUS + 1, 0);
+  private isDraggingCamera = false;
+  private dragLastX = 0;
+  private dragLastY = 0;
+
+  // Input state
+  private readonly keys = new Set<string>();
+  private joystickX = 0;
+  private joystickY = 0;
+
+  // Network & world clock sync
+  private connected = false;
+  private worldClock: WorldClockState = {
+    serverStartEpochMs: Date.now(),
+    dayCycleSeconds: 480,
+    initialTimeOffsetSec: 105,
+  };
+  private serverTimeOffsetMs = 0;
+  private friends: FriendEntry[] = [];
+  private chatMessages: ChatMessage[] = [];
+  private lastSavedAt: number | null = null;
+  private localRecordFromServer = false;
+  private localGenderChosenOffline = false;
+  private localRenamedOffline = false;
+  private lastLocalSaveMs = 0;
+  private lastNetSendMs = 0;
+  private lastHudEmitMs = 0;
+  private lastAutoSaveMs = 0;
+  private lastTelemetry: SkyTelemetry = {
+    phaseLabel: 'Día',
+    cloudLabel: 'Parcial',
+    seasonId: 'spring',
+    seasonLabel: 'Primavera',
+    yearIndex: 0,
+    isNight: false,
+    sunAltitude: 0.6,
+    cloudDensityAtSun: 0.2,
+    heatFactor: 0,
+    yellowingFactor: 0,
+    bareFactor: 0,
+    autumnColorFactor: 0,
+    fallingLeafRate: 0,
+    rainFactor: 0,
+    windFactor: 0.16,
+    useWinterCitrus: false,
+    potatoesActive: true,
+    sunPos: new THREE.Vector3(0, 2600, 0),
+    moonPos: new THREE.Vector3(0, -1480, 0),
+    sunDir: new THREE.Vector3(0, 1, 0),
+    moonDir: new THREE.Vector3(0, -1, 0),
+  };
+
+  // Lifecycle & loop
+  private readonly clock = new THREE.Clock();
+  private totalElapsed = 0;
+  private frameId = 0;
+  private disposed = false;
+
+  // Pre-allocated scratch math helpers (zero GC in render loop!)
+  private readonly _v1 = new THREE.Vector3();
+  private readonly _v2 = new THREE.Vector3();
+  private readonly _v3 = new THREE.Vector3();
+  private readonly _v4 = new THREE.Vector3();
+  private readonly _v5 = new THREE.Vector3();
+  private readonly _right = new THREE.Vector3();
+  private readonly _moveDir = new THREE.Vector3();
+  private readonly _q1 = new THREE.Quaternion();
+  private readonly _q2 = new THREE.Quaternion();
+  private readonly _mat4 = new THREE.Matrix4();
+  private readonly _worldUpConst = new THREE.Vector3(0, 1, 0);
+  private readonly _prevPlayerPos = new THREE.Vector3();
+  private readonly _prevLocalPt = new THREE.Vector3();
+
+  constructor(
+    container: HTMLElement,
+    onHudUpdate: (snapshot: HudSnapshot) => void,
+    onToast: (msg: string) => void,
+  ) {
+    this.container = container;
+    this.onHudUpdate = onHudUpdate;
+    this.onToast = onToast;
+
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xcadbe9);
+    this.scene.fog = new THREE.FogExp2(0xcadbe9, 0.0044);
+
+    // Subtle procedural studio environment for natural reflections on eyes, pond & metal
+    // Keep environmentIntensity balanced (0.32) so shadows stay rich & clearly visible without turning black
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.32;
+    pmrem.dispose();
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.15, 6500);
+
+    this.contactShadowTex = createContactShadowTexture();
+
+    // Build realistic atmospheric sky, Sun, Moon, clouds & dynamic lighting
+    this.sky = new RealisticSkyAndClouds(this.isSoftwareGl);
+    this.scene.add(this.sky.group);
+
+    // Build the entire spherical planet, props & seasonal weather particles
+    this.buildPlanetTerrain();
+    this.buildPlanetProps();
+    this.buildSeasonalWeatherEffects();
+
+    // Set initial camera framing above North Pole meadow while connecting
+    const initR = getPlanetSurfaceRadius(0, 1, 0);
+    this.playerPos.set(0, initR, 0);
+    this.camCurrentPos.set(0, initR + 5.5, -10.5);
+    this.camLookTarget.set(0, initR + 1.2, 0);
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.copy(this.camCurrentPos);
+    this.camera.lookAt(this.camLookTarget);
+
+    // Pre-warm shaders once on hardware GPUs
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Wire single-server real-time multiplayer
+    this.multiplayer = new MultiplayerClient({
+      onWelcome: (data) => this.handleWelcome(data),
+      onPlayerJoined: (p) => this.handlePlayerJoined(p),
+      onPlayerMoved: (p) => this.handlePlayerMoved(p),
+      onPlayerLeft: (id) => this.handlePlayerLeft(id),
+      onPlayerRoster: (players) => this.handlePlayerRoster(players),
+      onPlayerGenderUpdated: (id, dna) => this.handlePlayerGenderUpdated(id, dna),
+      onPlayerRenamed: (id, name) => this.handlePlayerRenamed(id, name),
+      onPlayerHeldChanged: (id, item) => this.handlePlayerHeldChanged(id, item),
+      onPlayerStatsUpdated: (stats) => this.handlePlayerStatsUpdated(stats),
+      onCombatSwung: (payload) => this.handleCombatSwung(payload),
+      onCombatHit: (payload) => this.handleCombatHit(payload),
+      onFruitPlucked: (treeId, readyAtMs) => this.handleFruitPlucked(treeId, readyAtMs),
+      onPotatoPicked: (plantId, readyAtMs) => this.handlePotatoPicked(plantId, readyAtMs),
+      onItemDropped: (item) => this.handleItemDropped(item),
+      onItemRemoved: (itemId) => this.handleItemRemoved(itemId),
+      onPlayerMeowed: (id, pos, voice, gender, seed) => this.handlePlayerMeowed(id, pos, voice, gender, seed),
+      onChatMessage: (msg) => this.handleChatMessage(msg),
+      onYarnUpdated: (ball) => this.handleYarnUpdated(ball),
+      onSeesawUpdated: (ss) => this.handleSeesawUpdated(ss),
+      onSwingUpdated: (sw) => this.handleSwingUpdated(sw),
+      onPlaygroundSeatResult: (res) => this.handlePlaygroundSeatResult(res),
+      onShipUpdated: (sh) => this.handleShipUpdated(sh),
+      onShipSeatResult: (res) => this.handleShipSeatResult(res),
+      onFriendList: (friends) => {
+        this.friends = this.mergeFriendLists(this.friends, friends);
+        saveFriendsBackup(this.multiplayer.playerId, this.friends);
+        this.emitHudSnapshot(true);
+      },
+      onTeleportTarget: (payload) => this.handleTeleportTarget(payload),
+      onConnectionChange: (isConn) => {
+        this.connected = isConn;
+        this.emitHudSnapshot(true);
+      },
+      onSessionReplaced: () => {
+        this.onToast(
+          'Abriste este mismo gato en otra pestaña. Usa otro navegador o ventana incógnito para ver dos gatos a la vez.',
+        );
+      },
+    });
+
+    // Spawn local permanent cat IMMEDIATELY from localStorage cache (or generate one locally)
+    // so the cat, customization modal, and all HUD controls appear on frame 0 even offline!
+    const cached = loadLocalPlayerRecord(this.multiplayer.playerId);
+    const backupStats = loadStatsBackup(this.multiplayer.playerId);
+    const backupFriends = loadFriendsBackup(this.multiplayer.playerId);
+    this.friends = backupFriends;
+    if (cached) {
+      this.localRecordFromServer = cached.fromServer;
+      const rec = cached.record;
+      const cStats = rec.stats ? { ...DEFAULT_STATS, ...rec.stats } : { ...DEFAULT_STATS };
+      this.selfStats = {
+        ...cStats,
+        energy: Number.isFinite(cStats.energy) ? Math.max(0, Math.min(100, cStats.energy)) : 100,
+        strength: Math.max(cStats.strength || 10, Number(backupStats?.strength || 10)),
+        staminaAdaptation: Math.max(cStats.staminaAdaptation || 0, Number(backupStats?.staminaAdaptation || 0)),
+        resistance: Math.max(cStats.resistance || 0, Number(backupStats?.resistance || 0)),
+        distanceRunM: Math.max(cStats.distanceRunM || 0, Number(backupStats?.distanceRunM || 0)),
+        jumpsCount: Math.max(cStats.jumpsCount || 0, Math.floor(Number(backupStats?.jumpsCount || 0))),
+        hillClimbM: Math.max(cStats.hillClimbM || 0, Number(backupStats?.hillClimbM || 0)),
+        fightsCount: Math.max(cStats.fightsCount || 0, Math.floor(Number(backupStats?.fightsCount || 0))),
+      };
+      this.heldItem = rec.heldItem ?? null;
+      this.lastSavedAt = rec.lastSeen || Date.now();
+      this.spawnLocalCatFromRecord(rec, true);
+    } else {
+      const localDna = generateLocalCatDNA(this.multiplayer.playerId);
+      const localRecord: SavedPlayerRecord = {
+        playerId: this.multiplayer.playerId,
+        dna: localDna,
+        position: { x: 0, y: initR, z: 0 },
+        quaternion: { x: 0, y: 0, z: 0, w: 1 },
+        friends: backupFriends,
+        stats: {
+          ...DEFAULT_STATS,
+          ...(backupStats || {}),
+        },
+        heldItem: null,
+        lastSeen: Date.now(),
+      };
+      this.selfStats = localRecord.stats ? { ...DEFAULT_STATS, ...localRecord.stats } : { ...DEFAULT_STATS };
+      this.lastSavedAt = localRecord.lastSeen;
+      this.localRecordFromServer = false;
+      this.spawnLocalCatFromRecord(localRecord, true);
+      saveLocalPlayerRecord(this.multiplayer.playerId, localRecord, false);
+    }
+
+    // Push initial HUD snapshot synchronously so UI & controls render immediately
+    this.emitHudSnapshot(true);
+
+    // Connect multiplayer in the background without blocking startup
+    this.multiplayer.connect();
+
+    this.bindEvents();
+    this.tick();
+  }
+
+  private spawnLocalCatFromRecord(rec: SavedPlayerRecord, snapCamera: boolean): void {
+    if (this.localRig) {
+      this.scene.remove(this.localRig.root);
+      disposeCatRig(this.localRig);
+    }
+    this.localRig = buildUniqueCatRig(rec.dna, this.contactShadowTex, this.maxAnisotropy, true);
+    this.localRig.animState.growthScale = computeCatGrowthScale(
+      rec.dna.bornAt,
+      rec.dna.isBabyStart,
+      Date.now() + this.serverTimeOffsetMs,
+      this.selfStats.strength,
+    );
+    setCatHeldItem(this.localRig, this.heldItem);
+    this.scene.add(this.localRig.root);
+
+    this.playerPos.set(rec.position.x, rec.position.y, rec.position.z);
+    if (this.playerPos.lengthSq() < 1) {
+      this.playerPos.set(0, getPlanetSurfaceRadius(0, 1, 0), 0);
+    }
+    this.playerUp.copy(this.playerPos).normalize();
+    const minSurf = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+    if (this.playerPos.length() < minSurf) {
+      this.playerPos.copy(this.playerUp).multiplyScalar(minSurf);
+    }
+    this.prevRadialForClimb = this.playerPos.length();
+
+    const savedQ = new THREE.Quaternion(
+      rec.quaternion.x,
+      rec.quaternion.y,
+      rec.quaternion.z,
+      rec.quaternion.w,
+    );
+    this.playerForward.set(0, 0, 1).applyQuaternion(savedQ);
+    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    this.camForwardBasis.copy(this.playerForward);
+
+    this.buildOrientationFromUpForward(this._q1, this.playerUp, this.playerForward);
+    this.localRig.root.position.copy(this.playerPos);
+    this.localRig.root.quaternion.copy(this._q1);
+
+    if (snapCamera) {
+      this.camCurrentPos
+        .copy(this.playerPos)
+        .addScaledVector(this.playerUp, 4.2)
+        .addScaledVector(this.camForwardBasis, -this.camDist);
+      this.camLookTarget.copy(this.playerPos).addScaledVector(this.playerUp, 1.3);
+      this.camera.up.copy(this.playerUp);
+      this.camera.position.copy(this.camCurrentPos);
+      this.camera.lookAt(this.camLookTarget);
+    }
+  }
+
+  private persistLocalRecord(fromServer = this.localRecordFromServer): void {
+    if (!this.localRig) return;
+    const q = this.localRig.root.quaternion;
+    const now = Date.now();
+    this.lastSavedAt = now;
+    const record: SavedPlayerRecord = {
+      playerId: this.multiplayer.playerId,
+      dna: { ...this.localRig.dna },
+      position: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+      quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
+      friends: this.friends,
+      stats: { ...this.selfStats },
+      heldItem: this.heldItem,
+      lastSeen: now,
+    };
+    saveLocalPlayerRecord(this.multiplayer.playerId, record, fromServer);
+    saveStatsBackup(this.multiplayer.playerId, this.selfStats);
+    saveFriendsBackup(this.multiplayer.playerId, this.friends);
+  }
+
+  private buildPlanetTerrain(): void {
+    const texSet = createRealisticTerrainTextures(this.maxAnisotropy);
+
+    // Smooth high-resolution sphere with vertex colors blended for earth, moss, rose petals & stone
+    const geo = new THREE.SphereGeometry(PLANET_RADIUS, 144, 108);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const baseColors = new Float32Array(pos.count * 3);
+    const unitDirs = new Float32Array(pos.count * 3);
+    const surfaceMask = new Uint8Array(pos.count);
+
+    const colDirt = new THREE.Color('#8a684d');      // Rich warm earth / soil
+    const colDarkLoam = new THREE.Color('#6b503b');  // Fertile damp loam
+    const colGrass = new THREE.Color('#697a4f');     // Natural olive/mossy meadow grass
+    const colPetalTint = new THREE.Color('#a88685'); // Subtle natural fallen cherry blossom soil tint near meadow
+    const colRock = new THREE.Color('#7f7b76');      // Weathered stone/slate on steep ridges
+    const colPondBed = new THREE.Color('#4a3c35');   // Wet silt pond bed
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const len = Math.hypot(vx, vy, vz) || 1;
+      const nx = vx / len;
+      const ny = vy / len;
+      const nz = vz / len;
+
+      unitDirs[i * 3] = nx;
+      unitDirs[i * 3 + 1] = ny;
+      unitDirs[i * 3 + 2] = nz;
+
+      const elev = getPlanetElevation(nx, ny, nz);
+      const finalR = PLANET_RADIUS + elev;
+      pos.setXYZ(i, nx * finalR, ny * finalR, nz * finalR);
+
+      const nrm = getPlanetTerrainNormal(nx, ny, nz);
+      const slopeDot = nrm.x * nx + nrm.y * ny + nrm.z * nz;
+      const surface = getSurfaceTypeAt(nx, ny, nz);
+
+      // Base organic soil variation
+      const soilMix = 0.5 + 0.5 * Math.sin(nx * 19.0 + ny * 13.0) * Math.cos(nz * 17.0 - nx * 8.0);
+      tmpCol.copy(colDirt).lerp(colDarkLoam, soilMix * 0.45);
+
+      if (surface === 'grass') {
+        const gStrength = 0.55 + 0.35 * Math.sin(nx * 24.0 - nz * 19.0);
+        tmpCol.lerp(colGrass, gStrength);
+        surfaceMask[i] = 1;
+      } else if (surface === 'rock' || slopeDot < 0.90) {
+        const rockFactor = Math.max(0, Math.min(1, (0.94 - slopeDot) * 9.0 + (elev > 7.5 ? (elev - 7.5) * 0.14 : 0)));
+        tmpCol.lerp(colRock, rockFactor);
+        surfaceMask[i] = 0;
+      } else if (surface === 'water') {
+        tmpCol.copy(colPondBed);
+        surfaceMask[i] = 0;
+      } else {
+        surfaceMask[i] = 2;
+      }
+
+      // Subtle nostalgic fallen cherry petal warmth in the North Pole meadow
+      if (ny > 0.88 && surface !== 'water' && surface !== 'rock') {
+        const petalPatch = 0.5 + 0.5 * Math.sin(nx * 32 + nz * 27);
+        tmpCol.lerp(colPetalTint, (ny - 0.88) * 2.2 * petalPatch * 0.45);
+      }
+
+      colors[i * 3] = tmpCol.r;
+      colors[i * 3 + 1] = tmpCol.g;
+      colors[i * 3 + 2] = tmpCol.b;
+      baseColors[i * 3] = tmpCol.r;
+      baseColors[i * 3 + 1] = tmpCol.g;
+      baseColors[i * 3 + 2] = tmpCol.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    this.planetGeo = geo;
+    this.baseTerrainColors = baseColors;
+    this.terrainUnitDirs = unitDirs;
+    this.terrainSurfaceMask = surfaceMask;
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: texSet.albedoMap,
+      normalMap: texSet.normalMap,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: texSet.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.02,
+      vertexColors: true,
+    });
+
+    const planetMesh = new THREE.Mesh(geo, mat);
+    planetMesh.receiveShadow = true;
+    this.scene.add(planetMesh);
+  }
+
+  private buildPlanetProps(): void {
+    const props = generatePlanetProps();
+    const barkTex = createBarkTexture(this.maxAnisotropy);
+    const blossomTex = createBlossomTexture(this.maxAnisotropy);
+    const woodTex = createWoodTexture(this.maxAnisotropy);
+    const yarnTex = createYarnTexture(this.maxAnisotropy);
+
+    const trunkMat = new THREE.MeshStandardMaterial({
+      map: barkTex.map,
+      bumpMap: barkTex.bumpMap,
+      bumpScale: 0.18,
+      roughness: 0.92,
+      metalness: 0.0,
+    });
+    const canopyMat = new THREE.MeshStandardMaterial({
+      map: blossomTex,
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.0,
+    });
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x7b7772,
+      roughness: 0.90,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      roughness: 0.84,
+      metalness: 0.02,
+    });
+    const platformTopMat = new THREE.MeshStandardMaterial({
+      color: 0xd98fa6,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+    const trampRingMat = new THREE.MeshStandardMaterial({
+      color: 0xd95f8e,
+      roughness: 0.42,
+      metalness: 0.12,
+    });
+    const trampMat = new THREE.MeshStandardMaterial({
+      color: 0x99345d,
+      roughness: 0.62,
+      metalness: 0.05,
+    });
+
+    // 1. Seasonal Trees (trunks, bare winter branches, 3-lobe staggered canopies + spring fruits & winter citrus!)
+    const treeCount = props.trees.length;
+    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.56, 1, 9);
+    trunkGeo.translate(0, 0.5, 0);
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    trunkInst.castShadow = true;
+    trunkInst.receiveShadow = true;
+
+    // Delicate forked bare branches visible cleanly when trees shed leaves in autumn & winter
+    const branchGeo = new THREE.CylinderGeometry(0.08, 0.20, 1, 6);
+    branchGeo.translate(0, 0.5, 0);
+    const branchInst = new THREE.InstancedMesh(branchGeo, trunkMat, treeCount * 3);
+    branchInst.castShadow = true;
+    branchInst.receiveShadow = true;
+
+    const canopyGeo = new THREE.IcosahedronGeometry(1, 1);
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount * 3);
+    canopyInst.castShadow = true;
+    canopyInst.receiveShadow = true;
+    this.canopyInst = canopyInst;
+    this.canopyLobeData = [];
+
+    const dummy = new THREE.Object3D();
+    const tmpTint = new THREE.Color();
+
+    // Shared fruit materials & geometry for hanging tree fruits (Spring/Summer/Autumn + Winter citrus!)
+    const fruitGeo = new THREE.SphereGeometry(0.24, 10, 8);
+    const fruitStemGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.24, 5);
+    const fruitStemMat = new THREE.MeshStandardMaterial({ color: 0x4b3321, roughness: 0.88 });
+    const fruitMats: Record<FruitKind, THREE.MeshStandardMaterial> = {
+      cherry: new THREE.MeshStandardMaterial({ color: 0xc9253f, roughness: 0.24, metalness: 0.06 }),
+      peach: new THREE.MeshStandardMaterial({ color: 0xf28d57, roughness: 0.42, metalness: 0.02 }),
+      plum: new THREE.MeshStandardMaterial({ color: 0x6f2d73, roughness: 0.34, metalness: 0.05 }),
+      orange: new THREE.MeshStandardMaterial({ color: 0xf47b20, roughness: 0.54, metalness: 0.02 }),
+      lemon: new THREE.MeshStandardMaterial({ color: 0xf2d130, roughness: 0.50, metalness: 0.02 }),
+    };
+
+    const buildFruitCluster = (tr: typeof props.trees[number], idx: number, kind: FruitKind, pos: THREE.Vector3, q: THREE.Quaternion) => {
+      const grp = new THREE.Group();
+      grp.position.copy(pos);
+      grp.quaternion.copy(q);
+      const fMat = fruitMats[kind];
+      for (let f = 0; f < 4; f++) {
+        const ang = (f / 4) * Math.PI * 2 + (idx % 5) * 0.4 + (kind === 'orange' || kind === 'lemon' ? 0.38 : 0);
+        const rad = tr.canopyRadius * (0.48 + (f % 2) * 0.14);
+        const fx = Math.cos(ang) * rad;
+        const fz = Math.sin(ang) * rad;
+        const fy = tr.trunkHeight - 0.55 - (f % 2) * 0.22;
+        const berry = new THREE.Mesh(fruitGeo, fMat);
+        berry.position.set(fx, fy, fz);
+        if (kind === 'plum') berry.scale.set(0.95, 1.12, 0.95);
+        else if (kind === 'cherry') berry.scale.setScalar(0.84);
+        else if (kind === 'lemon') berry.scale.set(1.22, 0.86, 0.86);
+        else if (kind === 'orange') berry.scale.set(1.06, 0.98, 1.06);
+        grp.add(berry);
+        const st = new THREE.Mesh(fruitStemGeo, fruitStemMat);
+        st.position.set(fx, fy + 0.22, fz);
+        grp.add(st);
+      }
+      return grp;
+    };
+
+    props.trees.forEach((tr, idx) => {
+      const dir = new THREE.Vector3(tr.dir.x, tr.dir.y, tr.dir.z).normalize();
+      const baseR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+
+      const pos = dir.clone().multiplyScalar(baseR - 0.35);
+      const q = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      const tiltQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(tr.tiltX, idx * 1.1, tr.tiltZ));
+      q.multiply(tiltQ);
+
+      dummy.position.copy(pos);
+      dummy.quaternion.copy(q);
+      dummy.scale.set(tr.trunkRadius * 1.85, tr.trunkHeight + 0.35, tr.trunkRadius * 1.85);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(idx, dummy.matrix);
+
+      // 3 forked natural limbs radiating inside the crown for realistic bare winter silhouette
+      for (let b = 0; b < 3; b++) {
+        const bAng = (b / 3) * Math.PI * 2 + idx * 0.7;
+        const bLen = tr.canopyRadius * (0.95 + (b % 2) * 0.22);
+        const bStart = new THREE.Vector3(0, tr.trunkHeight * 0.72 + b * 0.22, 0).applyQuaternion(q);
+        const bLocalQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.62, bAng, 0.14));
+        dummy.position.copy(pos).add(bStart);
+        dummy.quaternion.copy(q).multiply(bLocalQ);
+        dummy.scale.set(tr.trunkRadius * 0.75, bLen, tr.trunkRadius * 0.75);
+        dummy.updateMatrix();
+        branchInst.setMatrixAt(idx * 3 + b, dummy.matrix);
+      }
+
+      // Hanging fruit clusters: Spring/Summer/Autumn AND Winter citrus (naranjas y limones)
+      const summerFruitKind = SPRING_FRUIT_KINDS[tr.id % SPRING_FRUIT_KINDS.length];
+      const winterFruitKind = WINTER_CITRUS_KINDS[tr.id % WINTER_CITRUS_KINDS.length];
+      const summerFruitGroup = buildFruitCluster(tr, idx, summerFruitKind, pos, q);
+      const winterFruitGroup = buildFruitCluster(tr, idx, winterFruitKind, pos, q);
+      winterFruitGroup.visible = false;
+      this.scene.add(summerFruitGroup, winterFruitGroup);
+
+      this.treeColliders.push({
+        id: tr.id,
+        dir,
+        baseRadius: baseR,
+        trunkRadius: tr.trunkRadius,
+        trunkHeight: tr.trunkHeight,
+        summerFruitKind,
+        winterFruitKind,
+        fruitKind: summerFruitKind,
+        summerFruitGroup,
+        winterFruitGroup,
+        fruitGroup: summerFruitGroup,
+        fruitReadyAtMs: 0,
+      });
+
+      // Deterministic staggered autumn leaf drop phase per tree (0..0.62) so trees never drop all at once!
+      const dropPhase = (Math.abs(Math.sin(tr.id * 12.9898 + 4.1414) * 43758.5453) % 1) * 0.62;
+
+      const lobeOffsets = [
+        { ox: 0, oy: tr.trunkHeight + 0.5, oz: 0, sc: 1.0 },
+        { ox: tr.canopyRadius * 0.42, oy: tr.trunkHeight - 0.1, oz: tr.canopyRadius * 0.18, sc: 0.72 },
+        { ox: -tr.canopyRadius * 0.38, oy: tr.trunkHeight + 0.05, oz: -tr.canopyRadius * 0.28, sc: 0.68 },
+      ];
+      lobeOffsets.forEach((lb, lIdx) => {
+        const localOff = new THREE.Vector3(lb.ox, lb.oy, lb.oz).applyQuaternion(q);
+        const lobePos = pos.clone().add(localOff);
+        const scaleX = tr.canopyRadius * lb.sc * 1.05;
+        const scaleY = tr.canopyRadius * lb.sc * 0.74;
+        const scaleZ = tr.canopyRadius * lb.sc;
+        dummy.position.copy(lobePos);
+        dummy.quaternion.copy(q);
+        dummy.scale.set(scaleX, scaleY, scaleZ);
+        dummy.updateMatrix();
+        const cIndex = idx * 3 + lIdx;
+        canopyInst.setMatrixAt(cIndex, dummy.matrix);
+        tmpTint.setHSL(0.95 + tr.hueShift, 0.48, 0.87 + (lIdx - 1) * 0.03);
+        canopyInst.setColorAt(cIndex, tmpTint);
+
+        this.canopyLobeData.push({
+          pos: lobePos,
+          quat: q.clone(),
+          scaleX,
+          scaleY,
+          scaleZ,
+          hueShift: tr.hueShift,
+          lobeIdx: lIdx,
+          dropPhase,
+        });
+      });
+    });
+
+    trunkInst.instanceMatrix.needsUpdate = true;
+    branchInst.instanceMatrix.needsUpdate = true;
+    canopyInst.instanceMatrix.needsUpdate = true;
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    trunkInst.computeBoundingSphere();
+    branchInst.computeBoundingSphere();
+    canopyInst.computeBoundingSphere();
+    this.scene.add(trunkInst, branchInst, canopyInst);
+
+    // 1b. Realistic Potato Plants (dark soil mound, leafy green stems, white blossoms & peeking tubers)
+    const moundGeo = new THREE.SphereGeometry(0.62, 10, 7);
+    moundGeo.scale(1.15, 0.34, 1.08);
+    const moundMat = new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.96, metalness: 0.0 });
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x456f2e, roughness: 0.78 });
+    const leafGeo = new THREE.SphereGeometry(0.24, 7, 5);
+    leafGeo.scale(1.3, 0.28, 0.82);
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x588a3a, roughness: 0.74 });
+    const flowerGeo = new THREE.SphereGeometry(0.065, 6, 5);
+    const flowerMat = new THREE.MeshStandardMaterial({ color: 0xfbf7e9, roughness: 0.52 });
+    const tuberGeo = new THREE.SphereGeometry(0.18, 9, 7);
+    tuberGeo.scale(1.35, 0.82, 0.95);
+    const tuberMat = new THREE.MeshStandardMaterial({ color: 0xb0844f, roughness: 0.90 });
+
+    props.potatoPlants.forEach((pp) => {
+      const dir = new THREE.Vector3(pp.dir.x, pp.dir.y, pp.dir.z).normalize();
+      const baseR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+
+      const group = new THREE.Group();
+      const q = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(this._worldUpConst, pp.rotY));
+      group.position.copy(dir).multiplyScalar(baseR);
+      group.quaternion.copy(q);
+
+      const mound = new THREE.Mesh(moundGeo, moundMat);
+      mound.position.y = 0.04;
+      mound.receiveShadow = true;
+      group.add(mound);
+
+      for (let s = 0; s < 4; s++) {
+        const ang = (s / 4) * Math.PI * 2 + 0.35;
+        const h = 0.42 + (s % 2) * 0.16;
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.04, h, 5), stemMat);
+        stem.position.set(Math.cos(ang) * 0.16, h * 0.5 + 0.08, Math.sin(ang) * 0.16);
+        stem.rotation.z = -Math.cos(ang) * 0.32;
+        stem.rotation.x = Math.sin(ang) * 0.32;
+        group.add(stem);
+
+        const leaf = new THREE.Mesh(leafGeo, leafMat);
+        leaf.position.set(Math.cos(ang) * 0.34, h + 0.02, Math.sin(ang) * 0.34);
+        leaf.rotation.y = -ang;
+        leaf.rotation.z = -0.22;
+        group.add(leaf);
+
+        if (s % 2 === 0) {
+          const blossom = new THREE.Mesh(flowerGeo, flowerMat);
+          blossom.position.set(Math.cos(ang) * 0.24, h + 0.16, Math.sin(ang) * 0.24);
+          group.add(blossom);
+        }
+      }
+
+      const tuberGroup = new THREE.Group();
+      for (let t = 0; t < pp.tuberCount; t++) {
+        const ang = (t / pp.tuberCount) * Math.PI * 2 + 0.5;
+        const tuber = new THREE.Mesh(tuberGeo, tuberMat);
+        tuber.position.set(Math.cos(ang) * 0.38, 0.13, Math.sin(ang) * 0.38);
+        tuber.rotation.set(0.2, ang, 0.12);
+        tuber.castShadow = true;
+        tuberGroup.add(tuber);
+      }
+      group.add(tuberGroup);
+      this.scene.add(group);
+
+      this.potatoPlants.push({
+        id: pp.id,
+        dir,
+        baseRadius: baseR,
+        plantGroup: group,
+        tuberGroup,
+        readyAtMs: 0,
+      });
+    });
+
+    // 2. Natural Boulders / Rocks across the spherical terrain
+    const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, props.rocks.length);
+    rockInst.castShadow = true;
+    rockInst.receiveShadow = true;
+
+    props.rocks.forEach((rk, i) => {
+      const dir = new THREE.Vector3(rk.dir.x, rk.dir.y, rk.dir.z).normalize();
+      const baseR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+      const centerPos = dir.clone().multiplyScalar(baseR + rk.radius * rk.squashY * 0.35);
+
+      this.rockColliders.push({
+        dir,
+        worldCenter: centerPos,
+        radius: rk.radius * 0.92,
+      });
+
+      const q = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(i * 0.3, rk.rotY, i * 0.2)));
+      dummy.position.copy(centerPos);
+      dummy.quaternion.copy(q);
+      dummy.scale.set(rk.radius, rk.radius * rk.squashY, rk.radius * 0.92);
+      dummy.updateMatrix();
+      rockInst.setMatrixAt(i, dummy.matrix);
+      tmpTint.setHSL(0.08, 0.05, 0.72 + (i % 5) * 0.05);
+      rockInst.setColorAt(i, tmpTint);
+    });
+    rockInst.instanceMatrix.needsUpdate = true;
+    if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+    rockInst.computeBoundingSphere();
+    this.scene.add(rockInst);
+
+    // 3. Bouncing Trampolines (composite frame + mat + 4 support legs)
+    props.trampolines.forEach((tr) => {
+      const dir = new THREE.Vector3(tr.dir.x, tr.dir.y, tr.dir.z).normalize();
+      const baseR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+
+      const group = new THREE.Group();
+      const q = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      group.position.copy(dir).multiplyScalar(baseR);
+      group.quaternion.copy(q);
+
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(tr.radius * 0.95, 0.24, 10, 28),
+        trampRingMat,
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = tr.heightOffset;
+      ring.castShadow = true;
+      group.add(ring);
+
+      const matMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(tr.radius * 0.90, tr.radius * 0.90, 0.14, 24),
+        trampMat,
+      );
+      matMesh.position.y = tr.heightOffset - 0.02;
+      matMesh.receiveShadow = true;
+      group.add(matMesh);
+
+      for (let k = 0; k < 4; k++) {
+        const ang = (k / 4) * Math.PI * 2 + 0.4;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, tr.heightOffset + 0.4, 8), woodMat);
+        leg.position.set(
+          Math.cos(ang) * tr.radius * 0.85,
+          (tr.heightOffset - 0.4) * 0.5,
+          Math.sin(ang) * tr.radius * 0.85,
+        );
+        leg.castShadow = true;
+        group.add(leg);
+      }
+
+      this.scene.add(group);
+      this.trampolineColliders.push({
+        dir,
+        baseRadius: baseR,
+        surfaceRadius: baseR + tr.heightOffset,
+        radius: tr.radius,
+        heightOffset: tr.heightOffset,
+        matMesh,
+        ringMesh: ring,
+        deflection: 0,
+        deflectionVel: 0,
+        rimShake: 0,
+        rimShakeVel: 0,
+      });
+    });
+
+    // 4. Cat Playground Towers (solid standable top platforms + climbing trim!)
+    props.towers.forEach((tw) => {
+      const dir = new THREE.Vector3(tw.dir.x, tw.dir.y, tw.dir.z).normalize();
+      const baseR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+
+      const group = new THREE.Group();
+      const q = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      group.position.copy(dir).multiplyScalar(baseR);
+      group.quaternion.copy(q);
+
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(tw.pillarRadius, tw.pillarRadius * 1.15, tw.height + 0.8, 12),
+        woodMat,
+      );
+      pillar.position.y = tw.height * 0.5 - 0.4;
+      pillar.castShadow = true;
+      pillar.receiveShadow = true;
+      group.add(pillar);
+
+      const deck = new THREE.Mesh(
+        new THREE.CylinderGeometry(tw.platformRadius, tw.platformRadius * 0.96, tw.platformThickness, 20),
+        platformTopMat,
+      );
+      deck.position.y = tw.height;
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      group.add(deck);
+
+      // Trim rim under platform
+      const rim = new THREE.Mesh(
+        new THREE.TorusGeometry(tw.platformRadius * 0.97, 0.12, 8, 24),
+        woodMat,
+      );
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = tw.height - tw.platformThickness * 0.45;
+      group.add(rim);
+
+      // Ground collar brace
+      const brace = new THREE.Mesh(
+        new THREE.CylinderGeometry(tw.pillarRadius * 1.6, tw.pillarRadius * 2.0, 0.45, 12),
+        woodMat,
+      );
+      brace.position.y = 0.08;
+      group.add(brace);
+
+      this.scene.add(group);
+      this.towerColliders.push({
+        dir,
+        baseRadius: baseR,
+        pillarRadius: tw.pillarRadius,
+        height: tw.height,
+        platformRadius: tw.platformRadius,
+        platformThickness: tw.platformThickness,
+      });
+    });
+
+    // 5. Shimmering Pond Water (curved cap sitting flush in carved basin!)
+    props.ponds.forEach((p) => {
+      const dir = new THREE.Vector3(p.dir.x, p.dir.y, p.dir.z).normalize();
+      const waterGeo = new THREE.CylinderGeometry(p.radius, p.radius, 0.25, 36);
+      const waterMat = new THREE.MeshPhysicalMaterial({
+        color: 0xd47d94,
+        roughness: 0.10,
+        metalness: 0.15,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.08,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      });
+      const water = new THREE.Mesh(waterGeo, waterMat);
+      water.position.copy(dir).multiplyScalar(p.surfaceRadius);
+      water.quaternion.setFromUnitVectors(this._worldUpConst, dir);
+      water.receiveShadow = true;
+      this.scene.add(water);
+    });
+
+    // 6. Interactive Rolling Yarn Balls
+    props.yarnSpawns.forEach((sp) => {
+      const dir = new THREE.Vector3(sp.dir.x, sp.dir.y, sp.dir.z).normalize();
+      const r = getPlanetSurfaceRadius(dir.x, dir.y, dir.z) + sp.radius;
+      const geo = new THREE.SphereGeometry(sp.radius, 20, 16);
+      const mat = new THREE.MeshStandardMaterial({
+        map: yarnTex,
+        color: sp.color,
+        roughness: 0.82,
+        metalness: 0.02,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.position.copy(dir).multiplyScalar(r);
+      this.scene.add(mesh);
+
+      const shadowGeo = new THREE.PlaneGeometry(sp.radius * 2.5, sp.radius * 2.5);
+      shadowGeo.rotateX(-Math.PI / 2);
+      const shadowMat = new THREE.MeshBasicMaterial({
+        map: this.contactShadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.44,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+      this.scene.add(shadow);
+
+      this.yarnEntities.set(sp.id, {
+        id: sp.id,
+        radius: sp.radius,
+        mesh,
+        shadow,
+        pos: mesh.position.clone(),
+        vel: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        dirtyTimer: 0,
+      });
+    });
+
+    // 7. Realistic Physical Playground Structures (Seesaws, 3-Tier Dark-Pink Swings & Dual Giant Slides)
+    const pgMats = createPlaygroundMaterials({
+      gold: createBrushedGoldTextureSet(this.maxAnisotropy),
+      burgundy: createBurgundyLacquerTextureSet(this.maxAnisotropy),
+      darkPink: createDarkPinkMetalTextureSet(this.maxAnisotropy),
+      rope: createRopeTextureSet(this.maxAnisotropy),
+      spottedSlide: createBurgundyPinkSpotSlideTextureSet(this.maxAnisotropy),
+      deck: createDeckPlankTextureSet(this.maxAnisotropy),
+    });
+
+    // Seesaws (3 seats per end, gold & burgundy)
+    props.seesaws.forEach((ssData) => {
+      const dir = new THREE.Vector3(ssData.dir.x, ssData.dir.y, ssData.dir.z).normalize();
+      const baseRadius = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+      const basePos = dir.clone().multiplyScalar(baseRadius);
+      const quat = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      const yawQ = new THREE.Quaternion().setFromAxisAngle(this._worldUpConst, ssData.yaw);
+      quat.multiply(yawQ);
+      const invQuat = quat.clone().invert();
+
+      const model = buildSeesawModel(ssData, pgMats);
+      model.group.position.copy(basePos);
+      model.group.quaternion.copy(quat);
+      this.scene.add(model.group);
+      model.group.updateMatrixWorld(true);
+
+      const sideAWorld = new THREE.Vector3(ssData.beamHalfLength - 2.2, 0.8, 0).applyQuaternion(quat).add(basePos);
+      const sideBWorld = new THREE.Vector3(-(ssData.beamHalfLength - 2.2), 0.8, 0).applyQuaternion(quat).add(basePos);
+
+      this.seesawEntities.set(ssData.id, {
+        id: ssData.id,
+        dir,
+        yaw: ssData.yaw,
+        baseRadius,
+        beamHalfLength: ssData.beamHalfLength,
+        pivotHeight: ssData.pivotHeight,
+        basePos,
+        quat,
+        invQuat,
+        sideAWorld,
+        sideBWorld,
+        model,
+        state: {
+          id: ssData.id,
+          seatsA: [null, null, null],
+          seatsB: [null, null, null],
+          angle: 0,
+          angularVel: 0,
+          rockPhase: 0,
+        },
+        displayAngle: 0,
+      });
+    });
+
+    // 3-Tier Dark-Pink Metallic Swings (~11 cats tall, 9 unique colors!)
+    props.swings.forEach((swData) => {
+      const dir = new THREE.Vector3(swData.dir.x, swData.dir.y, swData.dir.z).normalize();
+      const baseRadius = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+      const basePos = dir.clone().multiplyScalar(baseRadius);
+      const quat = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      const yawQ = new THREE.Quaternion().setFromAxisAngle(this._worldUpConst, swData.yaw);
+      quat.multiply(yawQ);
+      const invQuat = quat.clone().invert();
+
+      const model = buildTripleSwingModel(swData, pgMats);
+      model.group.position.copy(basePos);
+      model.group.quaternion.copy(quat);
+      this.scene.add(model.group);
+      model.group.updateMatrixWorld(true);
+
+      this.swingEntities.set(swData.id, {
+        id: swData.id,
+        dir,
+        yaw: swData.yaw,
+        baseRadius,
+        width: swData.width,
+        levelHeights: swData.levelHeights,
+        basePos,
+        quat,
+        invQuat,
+        model,
+        state: {
+          id: swData.id,
+          seats: Array(9).fill(null),
+          angles: Array(9).fill(0),
+          angVels: Array(9).fill(0),
+        },
+        displayAngles: Array(9).fill(0),
+        displayAngVels: Array(9).fill(0),
+      });
+    });
+
+    // Giant Dual-Slide Towers (~15 cats tall, real 3-flight switchback stairs!)
+    props.slideTowers.forEach((twData) => {
+      const dir = new THREE.Vector3(twData.dir.x, twData.dir.y, twData.dir.z).normalize();
+      const baseRadius = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+      const basePos = dir.clone().multiplyScalar(baseRadius);
+      const quat = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      const yawQ = new THREE.Quaternion().setFromAxisAngle(this._worldUpConst, twData.yaw);
+      quat.multiply(yawQ);
+      const invQuat = quat.clone().invert();
+
+      const sampleLocalGroundY = (lx: number, lz: number): number => {
+        const w = new THREE.Vector3(lx, 0, lz).applyQuaternion(quat).add(basePos);
+        const dirW = w.clone().normalize();
+        const surfR = getPlanetSurfaceRadius(dirW.x, dirW.y, dirW.z);
+        return dirW.multiplyScalar(surfR).sub(basePos).applyQuaternion(invQuat).y;
+      };
+
+      const model = buildDualSlideTowerModel(twData, pgMats, sampleLocalGroundY);
+      model.group.position.copy(basePos);
+      model.group.quaternion.copy(quat);
+      this.scene.add(model.group);
+      model.group.updateMatrixWorld(true);
+
+      const entry0 = model.slides[0].entryLocal.clone().applyQuaternion(quat).add(basePos);
+      const entry1 = model.slides[1].entryLocal.clone().applyQuaternion(quat).add(basePos);
+
+      this.slideTowerEntities.push({
+        id: twData.id,
+        dir,
+        yaw: twData.yaw,
+        baseRadius,
+        platformHeight: twData.platformHeight,
+        platformSize: twData.platformSize,
+        basePos,
+        quat,
+        invQuat,
+        model,
+        slideEntryWorld: [entry0, entry1],
+      });
+    });
+
+    // 8. 10 Sleek Open-Top Dark-Pink Metallic Hover-Ships (6 passenger seats + 1 driver seat)
+    this.shipMetalPbr = createShipMetalTextureSet(this.maxAnisotropy);
+    this.shipDeckPbr = createShipDeckTextureSet(this.maxAnisotropy);
+    props.ships.forEach((shData) => {
+      const dir = new THREE.Vector3(shData.dir.x, shData.dir.y, shData.dir.z).normalize();
+      const baseRadius = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+      const pos = dir.clone().multiplyScalar(baseRadius);
+      const quat = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, dir);
+      const yawQ = new THREE.Quaternion().setFromAxisAngle(this._worldUpConst, shData.yaw);
+      quat.multiply(yawQ);
+      const invQuat = quat.clone().invert();
+
+      const model = buildDarkPinkShipModel(shData, {
+        metalPbr: this.shipMetalPbr!,
+        deckPbr: this.shipDeckPbr!,
+        contactShadowTex: this.contactShadowTex,
+      });
+      model.group.position.copy(pos);
+      model.group.quaternion.copy(quat);
+      this.scene.add(model.group);
+      this.scene.add(model.groundShadow);
+      model.group.updateMatrixWorld(true);
+
+      this.shipEntities.set(shData.id, {
+        id: shData.id,
+        baseRadius,
+        pos: pos.clone(),
+        quat: quat.clone(),
+        invQuat: invQuat.clone(),
+        vel: new THREE.Vector3(),
+        prevPos: pos.clone(),
+        prevQuat: quat.clone(),
+        invPrevQuat: invQuat.clone(),
+        targetPos: pos.clone(),
+        targetQuat: quat.clone(),
+        seats: [null, null, null, null, null, null, null],
+        thrustUp: false,
+        thrustDown: false,
+        isInSpace: false,
+        bankPitch: 0,
+        bankRoll: 0,
+        yokeAngle: 0,
+        model,
+      });
+    });
+  }
+
+  private buildSeasonalWeatherEffects(): void {
+    // 1. Continuous 3D Falling Autumn Leaves around the player
+    const leafCount = 160;
+    const leafGeo = new THREE.PlaneGeometry(0.28, 0.19);
+    const leafMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, leafCount);
+    leafInst.frustumCulled = false;
+    leafInst.visible = false;
+
+    const palette = [
+      new THREE.Color('#d9792b'),
+      new THREE.Color('#e6a937'),
+      new THREE.Color('#c2492c'),
+      new THREE.Color('#d68b5a'),
+      new THREE.Color('#c96848'),
+    ];
+    this.fallingLeafStates = [];
+    for (let i = 0; i < leafCount; i++) {
+      this.fallingLeafStates.push({
+        offsetX: (Math.random() - 0.5) * 38,
+        offsetZ: (Math.random() - 0.5) * 38,
+        height: Math.random() * 14,
+        speedDown: 0.9 + Math.random() * 0.95,
+        swayPhase: Math.random() * Math.PI * 2,
+        swayAmp: 0.55 + Math.random() * 1.15,
+        rotSpeedX: (Math.random() - 0.5) * 3.8,
+        rotSpeedY: (Math.random() - 0.5) * 4.2,
+        rotSpeedZ: (Math.random() - 0.5) * 3.2,
+        scale: 0.72 + Math.random() * 0.65,
+      });
+      leafInst.setColorAt(i, palette[i % palette.length]);
+    }
+    if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
+    this.fallingLeafInst = leafInst;
+    this.scene.add(leafInst);
+
+    // 2. Continuous 3D Winter Rain & Wind Streaks around the player
+    const rainCount = 360;
+    const rainPositions = new Float32Array(rainCount * 2 * 3);
+    this.rainDropSeeds = [];
+    for (let i = 0; i < rainCount; i++) {
+      this.rainDropSeeds.push({
+        ox: (Math.random() - 0.5) * 44,
+        oz: (Math.random() - 0.5) * 44,
+        h: Math.random() * 20,
+        speed: 14 + Math.random() * 9,
+        len: 0.75 + Math.random() * 0.75,
+      });
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    const rainAttr = new THREE.BufferAttribute(rainPositions, 3);
+    rainGeo.setAttribute('position', rainAttr);
+    const rainMat = new THREE.LineBasicMaterial({
+      color: 0xcbe0ff,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+    rainLines.frustumCulled = false;
+    rainLines.visible = false;
+    this.rainLines = rainLines;
+    this.rainPosAttr = rainAttr;
+    this.scene.add(rainLines);
+  }
+
+  private updateSeasonalTerrainColors(tel: SkyTelemetry): void {
+    if (!this.planetGeo || !this.baseTerrainColors || !this.terrainUnitDirs || !this.terrainSurfaceMask) return;
+    if (
+      Math.abs(tel.yellowingFactor - this.lastTerrainYellow) < 0.015 &&
+      tel.yearIndex === this.lastTerrainYear &&
+      Math.abs(tel.rainFactor - this.lastTerrainRain) < 0.02
+    ) {
+      return;
+    }
+    this.lastTerrainYellow = tel.yellowingFactor;
+    this.lastTerrainYear = tel.yearIndex;
+    this.lastTerrainRain = tel.rainFactor;
+
+    const colorAttr = this.planetGeo.attributes.color as THREE.BufferAttribute;
+    const arr = colorAttr.array as Float32Array;
+    const base = this.baseTerrainColors;
+    const dirs = this.terrainUnitDirs;
+    const mask = this.terrainSurfaceMask;
+
+    const yellowCol = this._terrainYellowCol;
+    const winterTint = this._terrainWinterTint;
+    const tmp = this._seasonColA;
+
+    for (let i = 0; i < mask.length; i++) {
+      const m = mask[i];
+      const b0 = i * 3;
+      tmp.setRGB(base[b0], base[b0 + 1], base[b0 + 2]);
+      if (m > 0) {
+        if (tel.yellowingFactor > 0.005) {
+          const patch = sampleSummerYellowPatch(dirs[b0], dirs[b0 + 1], dirs[b0 + 2], tel.yearIndex);
+          const amt = patch * tel.yellowingFactor * (m === 1 ? 0.78 : 0.42);
+          if (amt > 0.001) tmp.lerp(yellowCol, amt);
+        }
+        if (tel.rainFactor > 0.005) {
+          tmp.lerp(winterTint, tel.rainFactor * 0.24);
+        }
+      }
+      arr[b0] = tmp.r;
+      arr[b0 + 1] = tmp.g;
+      arr[b0 + 2] = tmp.b;
+    }
+    colorAttr.needsUpdate = true;
+  }
+
+  private updateSeasonalTreesAndPotatoes(tel: SkyTelemetry): void {
+    // 1. Update staggered tree canopies (spring blossom -> summer lush -> autumn amber/copper -> bare winter branches)
+    if (
+      this.canopyInst &&
+      (Math.abs(tel.bareFactor - this.lastTreeBare) > 0.004 ||
+        Math.abs(tel.autumnColorFactor - this.lastTreeAutumn) > 0.008 ||
+        Math.abs(tel.heatFactor - this.lastTreeHeat) > 0.01)
+    ) {
+      this.lastTreeBare = tel.bareFactor;
+      this.lastTreeAutumn = tel.autumnColorFactor;
+      this.lastTreeHeat = tel.heatFactor;
+
+      const dummy = this._leafDummy;
+      const springCol = this._seasonColA;
+      const autumnCol = this._seasonColB;
+      const summerCol = this._seasonColC;
+      const inst = this.canopyInst;
+
+      for (let i = 0; i < this.canopyLobeData.length; i++) {
+        const d = this.canopyLobeData[i];
+        // Staggered per-tree drop phase across autumn so NOT all trees shed simultaneously!
+        const rawT = Math.max(0, Math.min(1, (tel.bareFactor - d.dropPhase) / 0.36));
+        const localBare = rawT * rawT * (3 - 2 * rawT);
+        const visScale = Math.max(0.001, 1 - localBare * 0.999);
+
+        dummy.position.copy(d.pos);
+        dummy.quaternion.copy(d.quat);
+        dummy.scale.set(d.scaleX * visScale, d.scaleY * visScale, d.scaleZ * visScale);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+
+        springCol.setHSL(0.95 + d.hueShift, 0.48, 0.87 + (d.lobeIdx - 1) * 0.03);
+        summerCol.setHSL(0.27 + d.hueShift * 0.4, 0.42, 0.48 + (d.lobeIdx - 1) * 0.04);
+        const autumnHue = 0.04 + Math.abs(Math.sin(i * 0.71 + d.dropPhase * 8)) * 0.08;
+        autumnCol.setHSL(autumnHue, 0.72, 0.50 + (d.lobeIdx - 1) * 0.04);
+
+        springCol.lerp(summerCol, tel.heatFactor * 0.72);
+        springCol.lerp(autumnCol, tel.autumnColorFactor);
+        inst.setColorAt(i, springCol);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    }
+
+    // 2. Switch tree fruits smoothly between Spring/Summer/Autumn fruits & Winter citrus (naranjas y limones)
+    if (tel.useWinterCitrus !== this.lastUseWinterCitrus) {
+      this.lastUseWinterCitrus = tel.useWinterCitrus;
+      const nowRealMs = Date.now() + this.serverTimeOffsetMs;
+      for (const tr of this.treeColliders) {
+        tr.fruitKind = tel.useWinterCitrus ? tr.winterFruitKind : tr.summerFruitKind;
+        tr.fruitGroup = tel.useWinterCitrus ? tr.winterFruitGroup : tr.summerFruitGroup;
+        const ready = tr.fruitReadyAtMs <= nowRealMs;
+        tr.summerFruitGroup.visible = !tel.useWinterCitrus && ready;
+        tr.winterFruitGroup.visible = tel.useWinterCitrus && ready;
+      }
+    }
+
+    // 3. Potatoes grow actively outside deep winter
+    if (tel.potatoesActive !== this.lastPotatoesActive) {
+      this.lastPotatoesActive = tel.potatoesActive;
+      for (const pp of this.potatoPlants) {
+        pp.plantGroup.visible = tel.potatoesActive;
+      }
+    }
+  }
+
+  private updateSeasonalWeatherEffects(delta: number, tel: SkyTelemetry): void {
+    // Build orthonormal tangent basis around player's spherical up normal
+    const up = this.playerUp;
+    const tx = this._tangentX;
+    const tz = this._tangentZ;
+    if (Math.abs(up.y) < 0.85) tx.set(0, 1, 0);
+    else tx.set(1, 0, 0);
+    tz.crossVectors(up, tx).normalize();
+    tx.crossVectors(tz, up).normalize();
+
+    // 1. Falling Autumn Leaves
+    if (this.fallingLeafInst) {
+      const showLeaves = tel.fallingLeafRate > 0.02;
+      this.fallingLeafInst.visible = showLeaves;
+      if (showLeaves) {
+        const activeCount = Math.floor(this.fallingLeafStates.length * Math.min(1, tel.fallingLeafRate));
+        const dummy = this._leafDummy;
+        const windDrift = tel.windFactor * 2.2;
+        for (let i = 0; i < this.fallingLeafStates.length; i++) {
+          if (i >= activeCount) {
+            dummy.scale.setScalar(0.0001);
+            dummy.position.copy(this.playerPos);
+            dummy.updateMatrix();
+            this.fallingLeafInst.setMatrixAt(i, dummy.matrix);
+            continue;
+          }
+          const lf = this.fallingLeafStates[i];
+          lf.height -= lf.speedDown * delta;
+          lf.offsetX += (Math.sin(this.totalElapsed * 1.4 + lf.swayPhase) * lf.swayAmp + windDrift) * delta;
+          if (lf.height < 0.05) {
+            lf.height = 11.5 + Math.random() * 3.5;
+            lf.offsetX = (Math.random() - 0.5) * 38;
+            lf.offsetZ = (Math.random() - 0.5) * 38;
+          }
+          if (lf.offsetX > 19) lf.offsetX -= 38;
+          if (lf.offsetX < -19) lf.offsetX += 38;
+
+          dummy.position
+            .copy(this.playerPos)
+            .addScaledVector(tx, lf.offsetX)
+            .addScaledVector(tz, lf.offsetZ)
+            .addScaledVector(up, lf.height);
+          dummy.rotation.set(
+            this.totalElapsed * lf.rotSpeedX + lf.swayPhase,
+            this.totalElapsed * lf.rotSpeedY,
+            this.totalElapsed * lf.rotSpeedZ,
+          );
+          dummy.scale.setScalar(lf.scale);
+          dummy.updateMatrix();
+          this.fallingLeafInst.setMatrixAt(i, dummy.matrix);
+        }
+        this.fallingLeafInst.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // 2. Slanted Winter Rain & Wind Streaks
+    if (this.rainLines && this.rainPosAttr) {
+      const showRain = tel.rainFactor > 0.02;
+      this.rainLines.visible = showRain;
+      if (showRain) {
+        const mat = this.rainLines.material as THREE.LineBasicMaterial;
+        mat.opacity = 0.16 + tel.rainFactor * 0.42;
+        const arr = this.rainPosAttr.array as Float32Array;
+        const windSlantX = 1.6 + tel.windFactor * 5.8 + Math.sin(this.totalElapsed * 0.9) * 1.4;
+        const windSlantZ = tel.windFactor * 2.1 * Math.cos(this.totalElapsed * 0.6);
+        const visibleDrops = Math.floor(this.rainDropSeeds.length * Math.min(1, tel.rainFactor * 1.15));
+
+        for (let i = 0; i < this.rainDropSeeds.length; i++) {
+          const b = i * 6;
+          if (i >= visibleDrops) {
+            arr[b] = arr[b + 1] = arr[b + 2] = 0;
+            arr[b + 3] = arr[b + 4] = arr[b + 5] = 0;
+            continue;
+          }
+          const rd = this.rainDropSeeds[i];
+          rd.h -= rd.speed * delta;
+          rd.ox += windSlantX * delta;
+          rd.oz += windSlantZ * delta;
+          if (rd.h < -0.5) {
+            rd.h = 18 + Math.random() * 4;
+            rd.ox = (Math.random() - 0.5) * 44;
+            rd.oz = (Math.random() - 0.5) * 44;
+          }
+          if (rd.ox > 22) rd.ox -= 44;
+          if (rd.ox < -22) rd.ox += 44;
+          if (rd.oz > 22) rd.oz -= 44;
+          if (rd.oz < -22) rd.oz += 44;
+
+          const px = this.playerPos.x + tx.x * rd.ox + tz.x * rd.oz + up.x * rd.h;
+          const py = this.playerPos.y + tx.y * rd.ox + tz.y * rd.oz + up.y * rd.h;
+          const pz = this.playerPos.z + tx.z * rd.ox + tz.z * rd.oz + up.z * rd.h;
+
+          arr[b] = px;
+          arr[b + 1] = py;
+          arr[b + 2] = pz;
+
+          const sl = rd.len;
+          const dx = -up.x * sl + (tx.x * windSlantX + tz.x * windSlantZ) * 0.045;
+          const dy = -up.y * sl + (tx.y * windSlantX + tz.y * windSlantZ) * 0.045;
+          const dz = -up.z * sl + (tx.z * windSlantX + tz.z * windSlantZ) * 0.045;
+          arr[b + 3] = px + dx;
+          arr[b + 4] = py + dy;
+          arr[b + 5] = pz + dz;
+        }
+        this.rainPosAttr.needsUpdate = true;
+      }
+    }
+  }
+
+  private handleWelcome(data: {
+    self: SavedPlayerRecord;
+    players: PlayerNetState[];
+    yarnBalls: YarnBallNetState[];
+    droppedItems: DroppedItemState[];
+    fruitCooldowns: Record<string, number>;
+    potatoCooldowns: Record<string, number>;
+    chatHistory: ChatMessage[];
+    worldClock: WorldClockState;
+    serverTimeOffsetMs: number;
+    seesaws: SeesawNetState[];
+    swings: SwingNetState[];
+    ships: ShipNetState[];
+  }): void {
+    this.worldClock = data.worldClock;
+    this.serverTimeOffsetMs = data.serverTimeOffsetMs;
+    // Union-merge saved friends with permanent local backup so friends are NEVER lost
+    const serverFriends = Array.isArray(data.self.friends) ? data.self.friends : [];
+    const backupFriends = loadFriendsBackup(this.multiplayer.playerId);
+    this.friends = this.mergeFriendLists(serverFriends, backupFriends);
+    saveFriendsBackup(this.multiplayer.playerId, this.friends);
+    const serverFriendIds = new Set(serverFriends.map((f) => f.playerId));
+    if (this.friends.some((f) => !serverFriendIds.has(f.playerId))) {
+      this.multiplayer.restoreFriendsBackup(this.friends);
+    }
+
+    this.chatMessages = data.chatHistory || [];
+
+    // Monotonic merge for strength & permanent stats so strength NEVER resets
+    const sRaw = data.self.stats ? { ...DEFAULT_STATS, ...data.self.stats } : { ...DEFAULT_STATS };
+    const bStats = loadStatsBackup(this.multiplayer.playerId);
+    const mergedStats: CatStats = {
+      ...sRaw,
+      energy: Number.isFinite(sRaw.energy) ? Math.max(0, Math.min(100, sRaw.energy)) : 100,
+      strength: Math.max(sRaw.strength || 10, Number(bStats?.strength || 10)),
+      staminaAdaptation: Math.max(sRaw.staminaAdaptation || 0, Number(bStats?.staminaAdaptation || 0)),
+      resistance: Math.max(sRaw.resistance || 0, Number(bStats?.resistance || 0)),
+      distanceRunM: Math.max(sRaw.distanceRunM || 0, Number(bStats?.distanceRunM || 0)),
+      jumpsCount: Math.max(sRaw.jumpsCount || 0, Math.floor(Number(bStats?.jumpsCount || 0))),
+      hillClimbM: Math.max(sRaw.hillClimbM || 0, Number(bStats?.hillClimbM || 0)),
+      fightsCount: Math.max(sRaw.fightsCount || 0, Math.floor(Number(bStats?.fightsCount || 0))),
+    };
+    const statsNeedPush =
+      mergedStats.strength > (sRaw.strength || 10) ||
+      mergedStats.staminaAdaptation > (sRaw.staminaAdaptation || 0) ||
+      mergedStats.distanceRunM > (sRaw.distanceRunM || 0) ||
+      mergedStats.jumpsCount > (sRaw.jumpsCount || 0) ||
+      mergedStats.hillClimbM > (sRaw.hillClimbM || 0);
+    this.selfStats = mergedStats;
+    saveStatsBackup(this.multiplayer.playerId, this.selfStats);
+    if (statsNeedPush) {
+      this.multiplayer.syncStats(this.selfStats);
+    }
+
+    this.heldItem = data.self.heldItem ?? null;
+    this.lastSavedAt = Date.now();
+
+    // Sync fruit tree & potato regrowth timers respecting active season
+    const nowReal = Date.now() + this.serverTimeOffsetMs;
+    for (const tr of this.treeColliders) {
+      const readyAt = data.fruitCooldowns[String(tr.id)] || 0;
+      tr.fruitReadyAtMs = readyAt;
+      const ready = readyAt <= nowReal;
+      tr.summerFruitGroup.visible = !this.lastTelemetry.useWinterCitrus && ready;
+      tr.winterFruitGroup.visible = this.lastTelemetry.useWinterCitrus && ready;
+    }
+    for (const pp of this.potatoPlants) {
+      const readyAt = data.potatoCooldowns[String(pp.id)] || 0;
+      pp.readyAtMs = readyAt;
+      pp.plantGroup.visible = this.lastTelemetry.potatoesActive;
+      pp.tuberGroup.visible = readyAt <= nowReal;
+    }
+
+    // Clear and populate persistent dropped world items
+    for (const existing of this.droppedWorldItems.values()) {
+      this.scene.remove(existing.group);
+      this.disposeObject3D(existing.group);
+    }
+    this.droppedWorldItems.clear();
+    for (const item of data.droppedItems) {
+      this.spawnDroppedWorldItem(item);
+    }
+
+    // Reconcile server DNA with any choices made offline before connection completed
+    let reconciledDna: CatDNA = data.self.dna;
+    let pushGenderToServer = false;
+    let pushNameToServer = false;
+    if (!this.localRecordFromServer && this.localRig) {
+      if (this.localGenderChosenOffline && !reconciledDna.genderSelected) {
+        reconciledDna = {
+          ...reconciledDna,
+          gender: this.localRig.dna.gender ?? 'female',
+          genderSelected: true,
+        };
+        pushGenderToServer = true;
+      }
+      if (this.localRenamedOffline && this.localRig.dna.name) {
+        reconciledDna = {
+          ...reconciledDna,
+          name: this.localRig.dna.name,
+        };
+        pushNameToServer = true;
+      }
+    }
+    this.localRecordFromServer = true;
+    this.localGenderChosenOffline = false;
+    this.localRenamedOffline = false;
+
+    const reconciledRecord: SavedPlayerRecord = {
+      ...data.self,
+      dna: reconciledDna,
+      stats: this.selfStats,
+      friends: this.friends,
+      heldItem: this.heldItem,
+      lastSeen: Date.now(),
+    };
+    this.spawnLocalCatFromRecord(reconciledRecord, true);
+    saveLocalPlayerRecord(this.multiplayer.playerId, reconciledRecord, true);
+
+    if (pushGenderToServer && reconciledDna.gender) {
+      this.multiplayer.selectGender(reconciledDna.gender);
+    }
+    if (pushNameToServer) {
+      this.multiplayer.rename(reconciledDna.name);
+    }
+
+    // Sync yarn balls from authoritative server snapshot
+    for (const yb of data.yarnBalls) {
+      const entity = this.yarnEntities.get(yb.id);
+      if (entity) {
+        entity.pos.set(yb.pos.x, yb.pos.y, yb.pos.z);
+        entity.vel.set(yb.vel.x, yb.vel.y, yb.vel.z);
+        entity.quat.set(yb.quat.x, yb.quat.y, yb.quat.z, yb.quat.w);
+      }
+    }
+
+    // Sync seesaws, swings & open-top hover-ships from authoritative server snapshot
+    this.activeSeesawRide = null;
+    this.activeSwingRide = null;
+    this.activeSlideRide = null;
+    this.activeShipRide = null;
+    this.shipThrustUp = false;
+    this.shipThrustDown = false;
+    this.standingOnShipId = null;
+    for (const ss of data.seesaws || []) {
+      const ent = this.seesawEntities.get(ss.id);
+      if (ent) {
+        ent.state = ss;
+        ent.displayAngle = ss.angle;
+        ent.model.beamPivot.rotation.z = -ss.angle;
+        ent.model.group.updateMatrixWorld(true);
+      }
+    }
+    for (const sw of data.swings || []) {
+      const ent = this.swingEntities.get(sw.id);
+      if (ent) {
+        ent.state = sw;
+        ent.displayAngles = [...sw.angles];
+        ent.displayAngVels = [...sw.angVels];
+        sw.angles.forEach((ang, idx) => {
+          ent.model.pivots[idx].rotation.x = ang;
+        });
+        ent.model.group.updateMatrixWorld(true);
+      }
+    }
+    for (const sh of data.ships || []) {
+      const ent = this.shipEntities.get(sh.id);
+      if (ent) {
+        ent.pos.set(sh.pos.x, sh.pos.y, sh.pos.z);
+        ent.prevPos.copy(ent.pos);
+        ent.targetPos.copy(ent.pos);
+        ent.quat.set(sh.quat.x, sh.quat.y, sh.quat.z, sh.quat.w);
+        ent.prevQuat.copy(ent.quat);
+        ent.targetQuat.copy(ent.quat);
+        ent.invQuat.copy(ent.quat).invert();
+        ent.invPrevQuat.copy(ent.invQuat);
+        ent.vel.set(sh.vel.x, sh.vel.y, sh.vel.z);
+        ent.seats = sh.seats.length === 7 ? [...sh.seats] : [null, null, null, null, null, null, null];
+        ent.thrustUp = Boolean(sh.thrustUp);
+        ent.thrustDown = Boolean(sh.thrustDown);
+        ent.isInSpace = Boolean(sh.isInSpace);
+        ent.model.group.position.copy(ent.pos);
+        ent.model.group.quaternion.copy(ent.quat);
+        ent.model.group.updateMatrixWorld(true);
+      }
+    }
+
+    // Spawn all currently connected remote players (idempotent!)
+    for (const p of data.players) {
+      if (p.playerId === this.multiplayer.playerId) continue;
+      this.handlePlayerJoined(p);
+    }
+
+    this.onToast(`Bienvenido, ${data.self.dna.name}. Tu gato único está guardado automáticamente.`);
+    this.emitHudSnapshot(true);
+  }
+
+  private handlePlayerJoined(p: PlayerNetState): void {
+    if (p.playerId === this.multiplayer.playerId) return;
+    if (this.remotePlayers.has(p.playerId)) return; // idempotent guard!
+
+    const rig = buildUniqueCatRig(p.dna, this.contactShadowTex, this.maxAnisotropy, false);
+    rig.animState.growthScale = computeCatGrowthScale(
+      p.dna.bornAt,
+      p.dna.isBabyStart,
+      Date.now() + this.serverTimeOffsetMs,
+      p.stats?.strength || 0,
+    );
+    setCatHeldItem(rig, p.heldItem ?? null);
+    const pos = new THREE.Vector3(p.pos.x, p.pos.y, p.pos.z);
+    const quat = new THREE.Quaternion(p.quat.x, p.quat.y, p.quat.z, p.quat.w);
+    rig.root.position.copy(pos);
+    rig.root.quaternion.copy(quat);
+    this.scene.add(rig.root);
+
+    this.remotePlayers.set(p.playerId, {
+      playerId: p.playerId,
+      rig,
+      targetPos: pos.clone(),
+      targetQuat: quat.clone(),
+      currentPos: pos.clone(),
+      currentQuat: quat.clone(),
+      vel: new THREE.Vector3(p.vel.x, p.vel.y, p.vel.z),
+      speed: p.speed,
+      isGrounded: p.isGrounded,
+      isRunning: p.isRunning,
+      isRagdoll: p.isRagdoll,
+      isClimbingTree: Boolean(p.isClimbingTree),
+      isFainted: Boolean(p.isFainted),
+      isSitting: Boolean(p.isSitting),
+      isSliding: Boolean(p.isSliding),
+      climbPhase: 0,
+      emote: p.emote,
+      emoteTimeLeft: p.emoteTimeLeft,
+      surface: p.surface,
+      heldItem: p.heldItem ?? null,
+      stats: p.stats,
+      lastServerTime: performance.now(),
+    });
+    this.emitHudSnapshot(true);
+  }
+
+  private handlePlayerMoved(p: Omit<PlayerNetState, 'dna'>): void {
+    const rp = this.remotePlayers.get(p.playerId);
+    if (!rp) {
+      // Self-heal instantly if a packet arrived for a player whose join event was missed!
+      const nowMs = performance.now();
+      if (nowMs - this.lastRosterRequestMs > 900) {
+        this.lastRosterRequestMs = nowMs;
+        this.multiplayer.requestRoster();
+      }
+      return;
+    }
+    rp.targetPos.set(p.pos.x, p.pos.y, p.pos.z);
+    rp.targetQuat.set(p.quat.x, p.quat.y, p.quat.z, p.quat.w);
+    rp.vel.set(p.vel.x, p.vel.y, p.vel.z);
+    rp.speed = p.speed;
+    rp.isGrounded = p.isGrounded;
+    rp.isRunning = p.isRunning;
+    rp.isRagdoll = p.isRagdoll;
+    rp.isClimbingTree = Boolean(p.isClimbingTree);
+    rp.isFainted = Boolean(p.isFainted);
+    rp.isSitting = Boolean(p.isSitting);
+    rp.isSliding = Boolean(p.isSliding);
+    rp.emote = p.emote;
+    rp.emoteTimeLeft = p.emoteTimeLeft;
+    rp.surface = p.surface;
+    rp.lastServerTime = performance.now();
+  }
+
+  private handlePlayerRoster(players: PlayerNetState[]): void {
+    const presentIds = new Set<string>();
+    for (const p of players) {
+      if (p.playerId === this.multiplayer.playerId) continue;
+      presentIds.add(p.playerId);
+      if (!this.remotePlayers.has(p.playerId)) {
+        this.handlePlayerJoined(p);
+      } else {
+        this.handlePlayerMoved(p);
+      }
+    }
+    for (const id of Array.from(this.remotePlayers.keys())) {
+      if (!presentIds.has(id)) {
+        this.handlePlayerLeft(id);
+      }
+    }
+  }
+
+  private handlePlayerLeft(playerId: string): void {
+    const rp = this.remotePlayers.get(playerId);
+    if (!rp) return;
+    this.scene.remove(rp.rig.root);
+    disposeCatRig(rp.rig);
+    this.remotePlayers.delete(playerId);
+    this.emitHudSnapshot(true);
+  }
+
+  private handlePlayerGenderUpdated(playerId: string, dna: CatDNA): void {
+    if (playerId === this.multiplayer.playerId) {
+      if (this.localRig) {
+        const prevPos = this.localRig.root.position.clone();
+        const prevQuat = this.localRig.root.quaternion.clone();
+        this.scene.remove(this.localRig.root);
+        disposeCatRig(this.localRig);
+        this.localRig = buildUniqueCatRig(dna, this.contactShadowTex, this.maxAnisotropy, true);
+        this.localRig.animState.growthScale = computeCatGrowthScale(
+          dna.bornAt,
+          dna.isBabyStart,
+          Date.now() + this.serverTimeOffsetMs,
+          this.selfStats.strength,
+        );
+        setCatHeldItem(this.localRig, this.heldItem);
+        this.localRig.root.position.copy(prevPos);
+        this.localRig.root.quaternion.copy(prevQuat);
+        this.scene.add(this.localRig.root);
+      }
+      this.emitHudSnapshot(true);
+      return;
+    }
+
+    const rp = this.remotePlayers.get(playerId);
+    if (!rp) return;
+    const prevPos = rp.rig.root.position.clone();
+    const prevQuat = rp.rig.root.quaternion.clone();
+    this.scene.remove(rp.rig.root);
+    disposeCatRig(rp.rig);
+    rp.rig = buildUniqueCatRig(dna, this.contactShadowTex, this.maxAnisotropy, false);
+    rp.rig.animState.growthScale = computeCatGrowthScale(
+      dna.bornAt,
+      dna.isBabyStart,
+      Date.now() + this.serverTimeOffsetMs,
+      rp.stats?.strength || 0,
+    );
+    setCatHeldItem(rp.rig, rp.heldItem);
+    rp.rig.root.position.copy(prevPos);
+    rp.rig.root.quaternion.copy(prevQuat);
+    this.scene.add(rp.rig.root);
+    this.emitHudSnapshot(true);
+  }
+
+  private handlePlayerRenamed(playerId: string, name: string): void {
+    const clean = name.trim().slice(0, 18);
+    if (!clean) return;
+    if (playerId === this.multiplayer.playerId) {
+      if (this.localRig) {
+        this.localRig.dna.name = clean;
+        updateCatNametag(this.localRig, clean, this.localRig.dna.colors.primary);
+      }
+    } else {
+      const rp = this.remotePlayers.get(playerId);
+      if (rp) {
+        rp.rig.dna.name = clean;
+        updateCatNametag(rp.rig, clean, rp.rig.dna.colors.primary);
+      }
+    }
+    let friendChanged = false;
+    for (const f of this.friends) {
+      if (f.playerId === playerId && f.name !== clean) {
+        f.name = clean;
+        friendChanged = true;
+      }
+    }
+    if (friendChanged) {
+      saveFriendsBackup(this.multiplayer.playerId, this.friends);
+    }
+    this.emitHudSnapshot(true);
+  }
+
+  private handlePlayerHeldChanged(playerId: string, item: HeldItemState | null): void {
+    if (playerId === this.multiplayer.playerId) {
+      this.heldItem = item;
+      if (this.localRig) setCatHeldItem(this.localRig, item);
+      this.emitHudSnapshot(true);
+      return;
+    }
+    const rp = this.remotePlayers.get(playerId);
+    if (rp) {
+      rp.heldItem = item;
+      setCatHeldItem(rp.rig, item);
+    }
+  }
+
+  private handlePlayerStatsUpdated(stats: CatStats): void {
+    const prev = this.selfStats;
+    this.selfStats = {
+      ...DEFAULT_STATS,
+      ...stats,
+      energy: Number.isFinite(stats.energy) ? Math.max(0, Math.min(100, stats.energy)) : prev.energy,
+      strength: Math.max(prev.strength, stats.strength ?? DEFAULT_STATS.strength),
+      staminaAdaptation: Math.max(prev.staminaAdaptation, stats.staminaAdaptation ?? 0),
+      resistance: Math.max(prev.resistance ?? 0, stats.resistance ?? 0),
+      distanceRunM: Math.max(prev.distanceRunM, stats.distanceRunM ?? 0),
+      jumpsCount: Math.max(prev.jumpsCount, stats.jumpsCount ?? 0),
+      hillClimbM: Math.max(prev.hillClimbM, stats.hillClimbM ?? 0),
+      fightsCount: Math.max(prev.fightsCount ?? 0, stats.fightsCount ?? 0),
+    };
+    saveStatsBackup(this.multiplayer.playerId, this.selfStats);
+    this.statsDirty = false;
+    this.emitHudSnapshot(true);
+  }
+
+  private mergeFriendLists(base: FriendEntry[], extra: FriendEntry[]): FriendEntry[] {
+    const map = new Map<string, FriendEntry>();
+    for (const list of [base, extra]) {
+      for (const f of list) {
+        if (!f || !f.playerId || f.playerId === this.multiplayer.playerId) continue;
+        const existing = map.get(f.playerId);
+        if (!existing) {
+          map.set(f.playerId, { ...f });
+        } else {
+          map.set(f.playerId, {
+            playerId: f.playerId,
+            name: f.name || existing.name,
+            primaryColor: f.primaryColor || existing.primaryColor,
+            addedAt: Math.min(existing.addedAt || Date.now(), f.addedAt || Date.now()),
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+  }
+
+  private handleCombatSwung(payload: {
+    attackerId: string;
+    pos: Vec3Tuple;
+    voice: CatVoiceDNA;
+    gender?: CatGender;
+    patternSeed?: number;
+    isAngryHiss: boolean;
+  }): void {
+    if (payload.attackerId === this.multiplayer.playerId) return; // Already played optimistically locally
+    const rp = this.remotePlayers.get(payload.attackerId);
+    if (rp) {
+      rp.rig.animState.scratchTimer = rp.rig.animState.scratchDuration;
+      rp.rig.animState.angryTimer = 1.8;
+      rp.rig.animState.meowMouthTimer = 0.48;
+      updateCatChatBubble(rp.rig, '¡Fsss!', 1400);
+    }
+    const dist = Math.hypot(
+      payload.pos.x - this.playerPos.x,
+      payload.pos.y - this.playerPos.y,
+      payload.pos.z - this.playerPos.z,
+    );
+    const atten = Math.max(0, 1 - dist / 65);
+    if (atten > 0.04) {
+      this.audio.playAngryMeow(
+        payload.voice,
+        atten * 0.9,
+        payload.gender ?? 'female',
+        payload.patternSeed ?? 0,
+        payload.isAngryHiss,
+      );
+    }
+  }
+
+  private handleCombatHit(payload: {
+    attackerId: string;
+    targetId: string;
+    attackerPos: Vec3Tuple;
+    targetPos: Vec3Tuple;
+    knockDir: Vec3Tuple;
+    knockStrength: number;
+    knockedDown: boolean;
+    fainted: boolean;
+    faintDurationMs: number;
+    damage: number;
+    advantage: number;
+    attackerStats: CatStats;
+    targetStats: CatStats;
+    attackerVoice: CatVoiceDNA;
+    targetVoice: CatVoiceDNA;
+    attackerGender?: CatGender;
+    targetGender?: CatGender;
+    attackerSeed?: number;
+    targetSeed?: number;
+  }): void {
+    const dist = Math.hypot(
+      payload.targetPos.x - this.playerPos.x,
+      payload.targetPos.y - this.playerPos.y,
+      payload.targetPos.z - this.playerPos.z,
+    );
+    const atten = Math.max(0, 1 - dist / 46);
+    if (atten > 0.05) {
+      this.audio.playScratchImpact(atten * (0.75 + Math.min(0.6, payload.advantage * 0.25)));
+    }
+
+    const isSelfAttacker = payload.attackerId === this.multiplayer.playerId;
+    const isSelfTarget = payload.targetId === this.multiplayer.playerId;
+
+    if (isSelfAttacker) {
+      this.selfStats = { ...DEFAULT_STATS, ...payload.attackerStats };
+      this.statsDirty = false;
+      if (this.localRig) {
+        this.localRig.animState.angryTimer = 2.0;
+      }
+      if (payload.fainted) {
+        this.onToast('¡Lo dejaste desmayado! +0.14 fuerza y +0.18 resistencia.');
+      } else if (payload.knockedDown) {
+        this.onToast(`¡Gran zarpazo! Lo tiraste (+0.18 resistencia).`);
+      }
+    }
+
+    if (isSelfTarget) {
+      this.selfStats = { ...DEFAULT_STATS, ...payload.targetStats };
+      this.statsDirty = false;
+      const kd = this._v1.set(payload.knockDir.x, payload.knockDir.y, payload.knockDir.z);
+      if (kd.lengthSq() > 0.01) kd.normalize();
+      this.playerVel.addScaledVector(kd, payload.knockStrength);
+      this.playerVel.addScaledVector(this.playerUp, payload.knockedDown ? 5.6 : 2.8);
+      this.isGrounded = false;
+      if (this.climbState) this.climbState = null;
+
+      if (this.localRig) {
+        this.localRig.animState.angryTimer = 2.2;
+        this.audio.playAngryMeow(
+          payload.targetVoice,
+          0.95,
+          payload.targetGender ?? 'female',
+          payload.targetSeed ?? 0,
+          false,
+        );
+      }
+
+      if (payload.fainted) {
+        this.faintTimeLeft = Math.max(4, payload.faintDurationMs / 1000);
+        this.isRagdoll = false;
+        this.onToast(`¡Te desmayaste! Recuperándote lentamente (+0.36 resistencia).`);
+      } else if (payload.knockedDown) {
+        this.isRagdoll = true;
+        this.ragdollRecoverTimer = 1.65;
+        this.onToast('¡Te tumbaron de un zarpazo! (+0.36 resistencia).');
+      } else {
+        this.onToast(`¡Te rajuñaron! Resistencia +0.36.`);
+      }
+      this.emitHudSnapshot(true);
+    }
+
+    const rpAtk = this.remotePlayers.get(payload.attackerId);
+    if (rpAtk) {
+      rpAtk.stats = payload.attackerStats;
+      rpAtk.rig.animState.angryTimer = 2.0;
+    }
+    const rpDef = this.remotePlayers.get(payload.targetId);
+    if (rpDef) {
+      rpDef.stats = payload.targetStats;
+      rpDef.rig.animState.angryTimer = 2.0;
+      if (payload.fainted) rpDef.isFainted = true;
+      else if (payload.knockedDown) rpDef.isRagdoll = true;
+      if (!isSelfTarget && atten > 0.04) {
+        this.audio.playAngryMeow(
+          payload.targetVoice,
+          atten * 0.9,
+          payload.targetGender ?? 'female',
+          payload.targetSeed ?? 0,
+          false,
+        );
+      }
+    }
+  }
+
+  private handleFruitPlucked(treeId: number, readyAtMs: number): void {
+    const tr = this.treeColliders.find((t) => t.id === treeId);
+    if (tr) {
+      tr.fruitReadyAtMs = readyAtMs;
+      tr.summerFruitGroup.visible = false;
+      tr.winterFruitGroup.visible = false;
+    }
+  }
+
+  private handlePotatoPicked(plantId: number, readyAtMs: number): void {
+    const pp = this.potatoPlants.find((p) => p.id === plantId);
+    if (pp) {
+      pp.readyAtMs = readyAtMs;
+      pp.tuberGroup.visible = false;
+    }
+  }
+
+  private handleItemDropped(item: DroppedItemState): void {
+    this.spawnDroppedWorldItem(item);
+  }
+
+  private handleItemRemoved(itemId: string): void {
+    const existing = this.droppedWorldItems.get(itemId);
+    if (!existing) return;
+    this.scene.remove(existing.group);
+    this.disposeObject3D(existing.group);
+    this.droppedWorldItems.delete(itemId);
+  }
+
+  private disposeObject3D(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        m.geometry.dispose();
+        const mat = m.material;
+        if (Array.isArray(mat)) mat.forEach((mm) => mm.dispose());
+        else mat.dispose();
+      }
+    });
+  }
+
+  private spawnDroppedWorldItem(item: DroppedItemState): void {
+    if (this.droppedWorldItems.has(item.id)) return;
+    const dir = new THREE.Vector3(item.dir.x, item.dir.y, item.dir.z).normalize();
+    const surfR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+
+    const group = new THREE.Group();
+    group.position.copy(dir).multiplyScalar(surfR);
+    group.quaternion.setFromUnitVectors(this._worldUpConst, dir);
+
+    const shadowGeo = new THREE.PlaneGeometry(0.92, 0.92);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadow = new THREE.Mesh(
+      shadowGeo,
+      new THREE.MeshBasicMaterial({
+        map: this.contactShadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.45,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    shadow.position.y = 0.03;
+    group.add(shadow);
+
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x4f7f38, roughness: 0.68, side: THREE.DoubleSide });
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x4e3522, roughness: 0.86 });
+
+    if (item.itemType === 'potato') {
+      const pGeo = new THREE.SphereGeometry(0.24, 12, 10);
+      pGeo.scale(1.36, 0.84, 0.95);
+      const pMesh = new THREE.Mesh(pGeo, new THREE.MeshStandardMaterial({ color: 0xb0844f, roughness: 0.90 }));
+      pMesh.position.y = 0.20;
+      pMesh.castShadow = true;
+      pMesh.receiveShadow = true;
+      group.add(pMesh);
+    } else if (item.fruitKind === 'cherry') {
+      const cMat = new THREE.MeshStandardMaterial({ color: 0xc9253f, roughness: 0.24, metalness: 0.06 });
+      for (const side of [-1, 1]) {
+        const b = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), cMat);
+        b.position.set(side * 0.14, 0.16, 0);
+        b.castShadow = true;
+        group.add(b);
+        const st = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.26, 5), stemMat);
+        st.position.set(side * 0.07, 0.30, 0);
+        st.rotation.z = side * 0.42;
+        group.add(st);
+      }
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.10, 7, 5), leafMat);
+      leaf.scale.set(1.5, 0.22, 0.68);
+      leaf.position.set(0.08, 0.40, 0.01);
+      group.add(leaf);
+    } else if (item.fruitKind === 'plum') {
+      const pl = new THREE.Mesh(
+        new THREE.SphereGeometry(0.21, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0x6f2d73, roughness: 0.34, metalness: 0.05 }),
+      );
+      pl.scale.set(0.95, 1.12, 0.95);
+      pl.position.y = 0.23;
+      pl.castShadow = true;
+      group.add(pl);
+      const st = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.14, 5), stemMat);
+      st.position.y = 0.48;
+      group.add(st);
+    } else if (item.fruitKind === 'orange') {
+      const or = new THREE.Mesh(
+        new THREE.SphereGeometry(0.23, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0xf47b20, roughness: 0.54, metalness: 0.02 }),
+      );
+      or.scale.set(1.04, 0.96, 1.04);
+      or.position.y = 0.22;
+      or.castShadow = true;
+      group.add(or);
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.11, 7, 5), leafMat);
+      leaf.scale.set(1.4, 0.22, 0.68);
+      leaf.position.set(0.10, 0.42, 0.01);
+      leaf.rotation.z = 0.38;
+      group.add(leaf);
+    } else if (item.fruitKind === 'lemon') {
+      const lm = new THREE.Mesh(
+        new THREE.SphereGeometry(0.19, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0xf2d130, roughness: 0.50, metalness: 0.02 }),
+      );
+      lm.scale.set(1.26, 0.88, 0.88);
+      lm.position.y = 0.19;
+      lm.castShadow = true;
+      group.add(lm);
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.10, 7, 5), leafMat);
+      leaf.scale.set(1.35, 0.22, 0.64);
+      leaf.position.set(-0.08, 0.34, 0.01);
+      leaf.rotation.z = -0.36;
+      group.add(leaf);
+    } else {
+      const pe = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0xf28d57, roughness: 0.44, metalness: 0.02 }),
+      );
+      pe.scale.set(1.06, 0.95, 1.0);
+      pe.position.y = 0.21;
+      pe.castShadow = true;
+      group.add(pe);
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.11, 7, 5), leafMat);
+      leaf.scale.set(1.4, 0.22, 0.68);
+      leaf.position.set(0.10, 0.42, 0.01);
+      leaf.rotation.z = 0.42;
+      group.add(leaf);
+    }
+
+    this.scene.add(group);
+    this.droppedWorldItems.set(item.id, { data: item, group });
+  }
+
+  private handlePlayerMeowed(
+    playerId: string,
+    pos: Vec3Tuple,
+    voice: CatVoiceDNA,
+    gender?: CatGender,
+    patternSeed?: number,
+  ): void {
+    if (playerId === this.multiplayer.playerId) return; // Already played immediately locally
+    const dist = Math.hypot(
+      pos.x - this.playerPos.x,
+      pos.y - this.playerPos.y,
+      pos.z - this.playerPos.z,
+    );
+    const atten = Math.max(0, 1 - dist / 65);
+    const rp = this.remotePlayers.get(playerId);
+    const g = gender ?? rp?.rig.dna.gender ?? 'female';
+    const s = patternSeed ?? rp?.rig.dna.patternSeed ?? 0;
+    if (atten > 0.04) {
+      this.audio.playUniqueMeow(voice, atten * 0.9, g, s);
+    }
+    if (rp) {
+      triggerCatMeowAnimation(rp.rig, voice.durationSec);
+      updateCatChatBubble(rp.rig, '¡Miau!', 2400);
+    }
+  }
+
+  private handleChatMessage(msg: ChatMessage): void {
+    this.chatMessages = [...this.chatMessages.slice(-49), msg];
+    if (msg.playerId === this.multiplayer.playerId && this.localRig) {
+      updateCatChatBubble(this.localRig, msg.text, 4500);
+    } else {
+      const rp = this.remotePlayers.get(msg.playerId);
+      if (rp) updateCatChatBubble(rp.rig, msg.text, 4500);
+    }
+    this.emitHudSnapshot(true);
+  }
+
+  private handleYarnUpdated(ball: YarnBallNetState): void {
+    const entity = this.yarnEntities.get(ball.id);
+    if (!entity) return;
+    entity.pos.set(ball.pos.x, ball.pos.y, ball.pos.z);
+    entity.vel.set(ball.vel.x, ball.vel.y, ball.vel.z);
+    entity.quat.set(ball.quat.x, ball.quat.y, ball.quat.z, ball.quat.w);
+  }
+
+  private handleSeesawUpdated(ss: SeesawNetState): void {
+    const ent = this.seesawEntities.get(ss.id);
+    if (!ent) return;
+    ent.state = ss;
+    if (this.activeSeesawRide && this.activeSeesawRide.id === ss.id) {
+      const seatArr = this.activeSeesawRide.side === 'A' ? ss.seatsA : ss.seatsB;
+      if (seatArr[this.activeSeesawRide.seatIdx] !== this.multiplayer.playerId) {
+        this.activeSeesawRide = null;
+      }
+      this.emitHudSnapshot(true);
+    }
+  }
+
+  private handleSwingUpdated(sw: SwingNetState): void {
+    const ent = this.swingEntities.get(sw.id);
+    if (!ent) return;
+    ent.state = sw;
+
+    // Gentle drift reconciliation so our 60Hz local pendulum NEVER snaps or stutters!
+    for (let i = 0; i < sw.angles.length; i++) {
+      const angDiff = sw.angles[i] - ent.displayAngles[i];
+      const velDiff = sw.angVels[i] - ent.displayAngVels[i];
+      if (Math.abs(angDiff) > 0.35) {
+        ent.displayAngles[i] = sw.angles[i];
+        ent.displayAngVels[i] = sw.angVels[i];
+      } else {
+        ent.displayAngles[i] += angDiff * 0.14;
+        ent.displayAngVels[i] += velDiff * 0.25;
+      }
+    }
+
+    if (this.activeSwingRide && this.activeSwingRide.id === sw.id) {
+      const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
+      if (sw.seats[gIdx] !== this.multiplayer.playerId) {
+        this.activeSwingRide = null;
+      }
+      this.emitHudSnapshot(true);
+    }
+  }
+
+  private handlePlaygroundSeatResult(res: {
+    ok: boolean;
+    kind: 'seesaw' | 'swing';
+    id: number;
+    side?: 'A' | 'B';
+    seatIdx?: number;
+    level?: 0 | 1 | 2;
+    message?: string;
+  }): void {
+    if (!res.ok) {
+      if (res.message) this.onToast(res.message);
+      this.emitHudSnapshot(true);
+      return;
+    }
+    if (res.kind === 'seesaw' && res.side && typeof res.seatIdx === 'number') {
+      this.activeSwingRide = null;
+      this.activeSlideRide = null;
+      this.activeTrampolineIdx = null;
+      this.isRagdoll = false;
+      this.activeSeesawRide = { id: res.id, side: res.side, seatIdx: res.seatIdx };
+      this.audio.playJump(false);
+    } else if (res.kind === 'swing' && typeof res.level === 'number' && typeof res.seatIdx === 'number') {
+      this.activeSeesawRide = null;
+      this.activeSlideRide = null;
+      this.activeTrampolineIdx = null;
+      this.isRagdoll = false;
+      this.activeSwingRide = { id: res.id, level: res.level, seatIdx: res.seatIdx };
+      const ent = this.swingEntities.get(res.id);
+      if (ent) {
+        const gIdx = res.level * 3 + res.seatIdx;
+        if (Math.abs(ent.displayAngVels[gIdx]) < 0.25) {
+          ent.displayAngVels[gIdx] = ent.state.angVels[gIdx] || 0.42;
+        }
+        // Frame camera gently behind the cat looking forward along the swing direction
+        const swingFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(ent.quat);
+        this.reorthogonalizeTangent(swingFwd, ent.dir);
+        this.camForwardBasis.copy(swingFwd);
+        this.camPitch = Math.max(0.18, Math.min(0.42, this.camPitch));
+      }
+      this.audio.playJump(false);
+    }
+    this.emitHudSnapshot(true);
+  }
+
+  private handleShipUpdated(sh: ShipNetState): void {
+    const ent = this.shipEntities.get(sh.id);
+    if (!ent) return;
+    ent.seats = sh.seats.length === 7 ? [...sh.seats] : [null, null, null, null, null, null, null];
+    ent.isInSpace = Boolean(sh.isInSpace);
+
+    const isDriver = Boolean(this.activeShipRide && this.activeShipRide.id === sh.id && this.activeShipRide.isDriver);
+    if (!isDriver) {
+      ent.targetPos.set(sh.pos.x, sh.pos.y, sh.pos.z);
+      ent.targetQuat.set(sh.quat.x, sh.quat.y, sh.quat.z, sh.quat.w);
+      ent.vel.set(sh.vel.x, sh.vel.y, sh.vel.z);
+      ent.thrustUp = Boolean(sh.thrustUp);
+      ent.thrustDown = Boolean(sh.thrustDown);
+      if (ent.pos.distanceTo(ent.targetPos) > 18) {
+        ent.pos.copy(ent.targetPos);
+        ent.prevPos.copy(ent.targetPos);
+        ent.quat.copy(ent.targetQuat);
+        ent.prevQuat.copy(ent.targetQuat);
+        ent.invQuat.copy(ent.quat).invert();
+        ent.invPrevQuat.copy(ent.invQuat);
+      }
+    }
+
+    if (this.activeShipRide && this.activeShipRide.id === sh.id) {
+      if (ent.seats[this.activeShipRide.seatIdx] !== this.multiplayer.playerId) {
+        this.activeShipRide = null;
+        this.shipThrustUp = false;
+        this.shipThrustDown = false;
+      }
+      this.emitHudSnapshot(true);
+    }
+  }
+
+  private handleShipSeatResult(res: {
+    ok: boolean;
+    shipId: number;
+    seatIdx?: number;
+    message?: string;
+  }): void {
+    if (!res.ok) {
+      if (res.message) this.onToast(res.message);
+      this.emitHudSnapshot(true);
+      return;
+    }
+    if (typeof res.seatIdx !== 'number') return;
+    const ent = this.shipEntities.get(res.shipId);
+    if (!ent) return;
+    this.activeSeesawRide = null;
+    this.activeSwingRide = null;
+    this.activeSlideRide = null;
+    this.climbState = null;
+    this.activeTrampolineIdx = null;
+    this.standingOnShipId = null;
+    this.isRagdoll = false;
+    this.shipThrustUp = false;
+    this.shipThrustDown = false;
+
+    const isDriver = res.seatIdx === 6;
+    this.activeShipRide = { id: res.shipId, seatIdx: res.seatIdx, isDriver };
+    ent.seats[res.seatIdx] = this.multiplayer.playerId;
+
+    // Frame camera gently behind the ship facing forward!
+    const shipFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(ent.quat);
+    const shipUp = ent.pos.clone().normalize();
+    this.reorthogonalizeTangent(shipFwd, shipUp);
+    this.camForwardBasis.copy(shipFwd);
+    this.camPitch = Math.max(0.24, Math.min(0.46, this.camPitch));
+
+    this.audio.playJump(false);
+    this.onToast(
+      isDriver
+        ? 'Estás en el asiento del conductor. Usa Subir, Bajar y el joystick.'
+        : 'Te sentaste en la nave.',
+    );
+    this.emitHudSnapshot(true);
+  }
+
+  private reorthogonalizeTangent(vec: THREE.Vector3, up: THREE.Vector3): void {
+    const d = vec.dot(up);
+    vec.addScaledVector(up, -d);
+    if (vec.lengthSq() < 1e-6) {
+      // Fallback tangent
+      if (Math.abs(up.y) < 0.9) vec.set(0, 1, 0);
+      else vec.set(1, 0, 0);
+      vec.addScaledVector(up, -vec.dot(up));
+    }
+    vec.normalize();
+  }
+
+  private getSharedWorldElapsedSec(): number {
+    const serverNow = Date.now() + this.serverTimeOffsetMs;
+    return Math.max(0, (serverNow - this.worldClock.serverStartEpochMs) / 1000);
+  }
+
+  private buildOrientationFromUpForward(outQuat: THREE.Quaternion, up: THREE.Vector3, forward: THREE.Vector3): void {
+    this._right.crossVectors(up, forward).normalize();
+    const fOrtho = this._v5.crossVectors(this._right, up).normalize();
+    this._mat4.makeBasis(this._right, up, fOrtho);
+    outQuat.setFromRotationMatrix(this._mat4);
+  }
+
+  /**
+   * Computes exact ground surface radius directly below a world direction,
+   * accounting for terrain elevation, trampolines, tower platforms, and
+   * dual-slide tower 3-flight switchback stairs & flat top decks!
+   */
+  private sampleGroundAt(
+    dir: THREE.Vector3,
+    actorRadialHeight: number,
+  ): { radius: number; surface: SurfaceType; onSlideDeck?: boolean; shipId?: number } {
+    const terrainR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+    let bestR = terrainR;
+    let bestSurface: SurfaceType = getSurfaceTypeAt(dir.x, dir.y, dir.z);
+    let onSlideDeck = false;
+    let shipId: number | undefined;
+
+    // Check trampolines (solid top surface — prevent walking underneath or clipping through legs)
+    for (const tr of this.trampolineColliders) {
+      const dot = dir.dot(tr.dir);
+      if (dot < 0.996) continue;
+      const arc = Math.acos(Math.min(1, dot)) * PLANET_RADIUS;
+      if (arc < tr.radius * 1.02 && actorRadialHeight >= tr.baseRadius - 0.35) {
+        const dynSurf = tr.surfaceRadius - tr.deflection * 0.85;
+        if (dynSurf > bestR) {
+          bestR = dynSurf;
+          bestSurface = 'trampoline';
+        }
+      }
+    }
+
+    // Check solid cat playground tower platforms
+    for (const tw of this.towerColliders) {
+      const dot = dir.dot(tw.dir);
+      if (dot < 0.996) continue;
+      const arc = Math.acos(Math.min(1, dot)) * PLANET_RADIUS;
+      const topR = tw.baseRadius + tw.height + tw.platformThickness * 0.5;
+      if (arc < tw.platformRadius && actorRadialHeight >= topR - 0.75) {
+        if (topR > bestR) {
+          bestR = topR;
+          bestSurface = 'wood';
+        }
+      }
+    }
+
+    // Check giant dual-slide tower switchback stair flights & flat top/landing decks
+    if (this.slideTowerEntities.length > 0) {
+      const localPt = this._v5;
+      for (const st of this.slideTowerEntities) {
+        if (dir.dot(st.dir) < 0.97) continue;
+        localPt.copy(dir).multiplyScalar(actorRadialHeight).sub(st.basePos).applyQuaternion(st.invQuat);
+        if (localPt.x < -7 || localPt.x > 7 || localPt.z < -23 || localPt.z > 6.5) continue;
+
+        for (const p of st.model.platforms) {
+          if (
+            localPt.x >= p.minX - 0.22 &&
+            localPt.x <= p.maxX + 0.22 &&
+            localPt.z >= p.minZ - 0.22 &&
+            localPt.z <= p.maxZ + 0.22 &&
+            localPt.y >= p.y - 1.55
+          ) {
+            const deckR = Math.hypot(st.baseRadius + p.y, localPt.x, localPt.z);
+            if (deckR > bestR) {
+              bestR = deckR;
+              bestSurface = 'wood';
+              onSlideDeck = true;
+            }
+          }
+        }
+
+        for (const f of st.model.flights) {
+          if (
+            localPt.x >= f.minX - 0.22 &&
+            localPt.x <= f.maxX + 0.22 &&
+            localPt.z >= f.minZ - 0.35 &&
+            localPt.z <= f.maxZ + 0.35
+          ) {
+            const t = THREE.MathUtils.clamp((localPt.z - f.zStart) / (f.zEnd - f.zStart), 0, 1);
+            const flightY = f.yStart + (f.yEnd - f.yStart) * t;
+            if (localPt.y >= flightY - 1.65) {
+              const stepR = Math.hypot(st.baseRadius + flightY, localPt.x, localPt.z);
+              if (stepR > bestR) {
+                bestR = stepR;
+                bestSurface = 'wood';
+                onSlideDeck = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Check solid open-top hover-ship walkable decks (parked OR flying anywhere, even in space!)
+    if (this.shipEntities.size > 0) {
+      const rayPt = this._v5;
+      const deckW = this._v3;
+      const shipDir = this._v4;
+      for (const sh of this.shipEntities.values()) {
+        shipDir.copy(sh.pos).normalize();
+        if (dir.dot(shipDir) < 0.94) continue;
+        // Project onto ship deck radius along dir
+        const deckOriginR = sh.pos.length() + SHIP_DECK_Y;
+        rayPt.copy(dir).multiplyScalar(Math.max(actorRadialHeight, deckOriginR));
+        rayPt.sub(sh.pos).applyQuaternion(sh.invQuat);
+        if (
+          Math.abs(rayPt.x) <= SHIP_HULL_HALF_W - 0.14 &&
+          Math.abs(rayPt.z) <= SHIP_HULL_HALF_L - 0.16 &&
+          actorRadialHeight >= deckOriginR - 1.35
+        ) {
+          deckW.set(rayPt.x, SHIP_DECK_Y, rayPt.z).applyQuaternion(sh.quat).add(sh.pos);
+          const deckR = deckW.length();
+          if (deckR > bestR && actorRadialHeight >= deckR - 1.15) {
+            bestR = deckR;
+            bestSurface = 'wood';
+            onSlideDeck = false;
+            shipId = sh.id;
+          }
+        }
+      }
+    }
+
+    return { radius: bestR, surface: bestSurface, onSlideDeck, shipId };
+  }
+
+  private stepAutomatedTreeClimb(delta: number): void {
+    if (!this.localRig || !this.climbState) return;
+    const cs = this.climbState;
+    const tr = this.treeColliders[cs.treeIdx];
+    if (!tr) {
+      this.climbState = null;
+      return;
+    }
+
+    const baseR = tr.baseRadius;
+    const barkOffset = tr.trunkRadius * 0.88 + this.localRig.collider.bodyRadius * 0.62;
+    const topHeight = Math.max(2.2, tr.trunkHeight * 0.86);
+
+    const anchorBase = this._v1
+      .copy(tr.dir)
+      .multiplyScalar(baseR)
+      .addScaledVector(cs.approachDir, barkOffset);
+    this.playerUp.copy(tr.dir);
+
+    let pitchTarget = 0;
+    let climbDir = 1;
+    let isBiting = false;
+
+    if (cs.phase === 'approach') {
+      cs.timer += delta;
+      this.playerPos.lerp(anchorBase, 1 - Math.exp(-9 * delta));
+      this.playerForward.lerp(cs.trunkInwardDir, 1 - Math.exp(-12 * delta));
+      this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+      if (this.playerPos.distanceTo(anchorBase) < 0.28 || cs.timer > 0.75) {
+        cs.phase = 'climb_up';
+        cs.progress = 0;
+        cs.timer = 0;
+      }
+      this.buildOrientationFromUpForward(this._q1, this.playerUp, this.playerForward);
+      this.localRig.root.position.copy(this.playerPos);
+      this.localRig.root.quaternion.copy(this._q1);
+      updateCatAnimation(this.localRig, {
+        delta,
+        elapsed: this.totalElapsed,
+        horizontalSpeed: 5.5,
+        verticalVel: 0,
+        isGrounded: true,
+        isRunning: false,
+        isRagdoll: false,
+        emote: null,
+        emoteTimeLeft: 0,
+        targetPitchSlope: 0,
+        targetRollSlope: 0,
+      });
+      return;
+    }
+
+    if (cs.phase === 'climb_up') {
+      cs.progress = Math.min(1, cs.progress + delta * 0.68);
+      cs.climbPhase += delta * 13.5;
+      const h = cs.progress * topHeight;
+      this.playerPos.copy(anchorBase).addScaledVector(tr.dir, h);
+      pitchTarget = -1.36; // Nose straight up gripping bark
+      climbDir = 1;
+      if (Math.random() < delta * 5.0) {
+        this.audio.playFootstep('wood', false, 0.55);
+      }
+      if (cs.progress >= 1) {
+        cs.phase = 'bite';
+        cs.timer = 0;
+      }
+    } else if (cs.phase === 'bite') {
+      cs.timer += delta;
+      this.playerPos.copy(anchorBase).addScaledVector(tr.dir, topHeight);
+      pitchTarget = -1.16;
+      climbDir = 1;
+      isBiting = true;
+      if (!cs.pluckedSent && cs.timer > 0.24) {
+        cs.pluckedSent = true;
+        tr.fruitGroup.visible = false;
+        if (!this.connected) {
+          tr.fruitReadyAtMs = Date.now() + 180_000;
+        }
+        const item: HeldItemState = { itemType: 'fruit', fruitKind: tr.fruitKind };
+        this.heldItem = item;
+        setCatHeldItem(this.localRig, item);
+        this.selfStats.strength = Number((this.selfStats.strength + 0.4).toFixed(2));
+        this.statsDirty = true;
+        this.audio.playJump(false);
+        if (this.connected) {
+          this.multiplayer.pluckFruit(tr.id, tr.fruitKind);
+        }
+        this.persistLocalRecord();
+        this.onToast(`¡Quitaste ${FRUIT_NAMES[tr.fruitKind]}! Puedes comerlo o soltarlo.`);
+        this.emitHudSnapshot(true);
+      }
+      if (cs.timer >= 0.62) {
+        cs.phase = 'climb_down';
+        cs.progress = 1;
+        cs.timer = 0;
+      }
+    } else if (cs.phase === 'climb_down') {
+      cs.progress = Math.max(0, cs.progress - delta * 0.78);
+      cs.climbPhase -= delta * 12.0;
+      const h = cs.progress * topHeight;
+      this.playerPos.copy(anchorBase).addScaledVector(tr.dir, h);
+      pitchTarget = -1.24;
+      climbDir = -1;
+      if (Math.random() < delta * 4.5) {
+        this.audio.playFootstep('wood', false, 0.50);
+      }
+      if (cs.progress <= 0) {
+        this.playerPos.copy(anchorBase);
+        this.playerVel.set(0, 0, 0);
+        this.isGrounded = true;
+        this.climbState = null;
+        this.prevRadialForClimb = this.playerPos.length();
+        this.audio.playLanding('wood', 4.5);
+        this.emitHudSnapshot(true);
+        return;
+      }
+    }
+
+    this.playerForward.copy(cs.trunkInwardDir);
+    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    this.buildOrientationFromUpForward(this._q1, this.playerUp, this.playerForward);
+    this.localRig.root.position.copy(this.playerPos);
+    this.localRig.root.quaternion.copy(this._q1);
+    this.playerVel.set(0, 0, 0);
+
+    const groundR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+    const alt = Math.max(0, this.playerPos.length() - groundR);
+    const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+    shMat.opacity = Math.max(0.14, 0.70 - alt * 0.055);
+    this.localRig.contactShadow.position.y = -alt + 0.05;
+
+    updateCatAnimation(this.localRig, {
+      delta,
+      elapsed: this.totalElapsed,
+      horizontalSpeed: 0,
+      verticalVel: 0,
+      isGrounded: true,
+      isRunning: false,
+      isRagdoll: false,
+      isClimbingTree: true,
+      climbPhase: cs.climbPhase,
+      climbDir,
+      isBiting,
+      emote: null,
+      emoteTimeLeft: 0,
+      targetPitchSlope: pitchTarget,
+      targetRollSlope: 0,
+    });
+  }
+
+  private stepTrampolines(delta: number): void {
+    const dt = Math.min(0.05, delta);
+    for (const tr of this.trampolineColliders) {
+      if (
+        tr.deflection !== 0 ||
+        tr.deflectionVel !== 0 ||
+        tr.rimShake !== 0 ||
+        tr.rimShakeVel !== 0
+      ) {
+        const matAcc = -210 * tr.deflection - 13 * tr.deflectionVel;
+        tr.deflectionVel += matAcc * dt;
+        tr.deflection = THREE.MathUtils.clamp(tr.deflection + tr.deflectionVel * dt, -0.18, 0.42);
+        if (Math.abs(tr.deflection) < 0.0008 && Math.abs(tr.deflectionVel) < 0.004) {
+          tr.deflection = 0;
+          tr.deflectionVel = 0;
+        }
+        tr.matMesh.position.y = tr.heightOffset - 0.02 - tr.deflection;
+        tr.matMesh.scale.y = Math.max(0.6, 1 + Math.abs(tr.deflection) * 0.65);
+
+        const rimAcc = -280 * tr.rimShake - 18 * tr.rimShakeVel;
+        tr.rimShakeVel += rimAcc * dt;
+        tr.rimShake = THREE.MathUtils.clamp(tr.rimShake + tr.rimShakeVel * dt, -0.06, 0.14);
+        if (Math.abs(tr.rimShake) < 0.0006 && Math.abs(tr.rimShakeVel) < 0.003) {
+          tr.rimShake = 0;
+          tr.rimShakeVel = 0;
+        }
+        tr.ringMesh.position.y = tr.heightOffset - tr.rimShake;
+      }
+    }
+  }
+
+  private stepLocalPhysics(delta: number): void {
+    if (!this.localRig) return;
+
+    if (this.biteAnimTimer > 0) {
+      this.biteAnimTimer = Math.max(0, this.biteAnimTimer - delta);
+    }
+    if (this.ragdollRecoverTimer > 0) {
+      this.ragdollRecoverTimer = Math.max(0, this.ragdollRecoverTimer - delta);
+      if (this.ragdollRecoverTimer === 0 && this.isRagdoll && this.faintTimeLeft <= 0) {
+        this.isRagdoll = false;
+      }
+    }
+    if (this.faintTimeLeft > 0) {
+      this.faintTimeLeft = Math.max(0, this.faintTimeLeft - delta);
+      const curHp = typeof this.selfStats.hp === 'number' ? this.selfStats.hp : 0;
+      this.selfStats.hp = Math.min(48, curHp + delta * 6.0);
+      this.statsDirty = true;
+      if (this.faintTimeLeft === 0) {
+        this.selfStats.hp = Math.max(48, this.selfStats.hp);
+        this.onToast('Te despertaste y sigues recuperando fuerzas.');
+        this.emitHudSnapshot(true);
+      }
+    } else if (typeof this.selfStats.hp === 'number' && this.selfStats.hp < 100) {
+      const hpRegen = this.currentEmote === 'sleep' ? 7.2 : 3.8;
+      this.selfStats.hp = Math.min(100, this.selfStats.hp + hpRegen * delta);
+      this.statsDirty = true;
+    }
+
+    if (this.climbState) {
+      this.interactPrompt = null;
+      this.nearbySeesaw = null;
+      this.nearbySwing = null;
+      this.nearbySlide = null;
+      this.stepAutomatedTreeClimb(delta);
+      return;
+    }
+
+    // Active Seesaw ride: lock cat smoothly onto its assigned tilting seat
+    if (this.activeSeesawRide) {
+      const ent = this.seesawEntities.get(this.activeSeesawRide.id);
+      if (ent) {
+        this.interactPrompt = null;
+        this.nearbySeesaw = null;
+        this.nearbySwing = null;
+        this.nearbySlide = null;
+        ent.model.group.updateMatrixWorld(true);
+        const anchor =
+          this.activeSeesawRide.side === 'A'
+            ? ent.model.seatAnchorsA[this.activeSeesawRide.seatIdx]
+            : ent.model.seatAnchorsB[this.activeSeesawRide.seatIdx];
+        if (anchor) {
+          anchor.getWorldPosition(this.playerPos);
+          anchor.getWorldQuaternion(this._q1);
+          this.playerUp.copy(this.playerPos).normalize();
+          this.playerForward.set(0, 0, 1).applyQuaternion(this._q1);
+          this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+          this.playerVel.set(0, 0, 0);
+          this.isGrounded = true;
+          this.currentSurface = 'wood';
+          this.localRig.root.position.copy(this.playerPos);
+          this.localRig.root.quaternion.copy(this._q1);
+          const gR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+          const alt = Math.max(0, this.playerPos.length() - gR);
+          const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+          shMat.opacity = Math.max(0.16, 0.70 - alt * 0.06);
+          this.localRig.contactShadow.position.y = -alt + 0.05;
+          updateCatAnimation(this.localRig, {
+            delta,
+            elapsed: this.totalElapsed,
+            horizontalSpeed: 0,
+            verticalVel: 0,
+            isGrounded: true,
+            isRunning: false,
+            isRagdoll: false,
+            isSitting: true,
+            emote: this.currentEmote,
+            emoteTimeLeft: this.emoteTimeLeft,
+            targetPitchSlope: 0,
+            targetRollSlope: 0,
+          });
+          this.wasGroundedPrev = true;
+          return;
+        }
+      }
+      this.activeSeesawRide = null;
+    }
+
+    // Active Swing ride: lock cat onto its swinging pendulum seat
+    if (this.activeSwingRide) {
+      const ent = this.swingEntities.get(this.activeSwingRide.id);
+      if (ent) {
+        this.interactPrompt = null;
+        this.nearbySeesaw = null;
+        this.nearbySwing = null;
+        this.nearbySlide = null;
+        ent.model.group.updateMatrixWorld(true);
+        const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
+        const anchor = ent.model.seatAnchors[gIdx];
+        if (anchor) {
+          anchor.getWorldPosition(this.playerPos);
+          anchor.getWorldQuaternion(this._q1);
+          this.playerUp.copy(this.playerPos).normalize();
+          this.playerForward.set(0, 0, 1).applyQuaternion(this._q1);
+          this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+          this.playerVel.set(0, 0, 0);
+          this.isGrounded = false;
+          this.currentSurface = 'wood';
+          this.localRig.root.position.copy(this.playerPos);
+          this.localRig.root.quaternion.copy(this._q1);
+          const gR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+          const alt = Math.max(0, this.playerPos.length() - gR);
+          const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+          shMat.opacity = Math.max(0.12, 0.64 - alt * 0.025);
+          this.localRig.contactShadow.position.y = -alt + 0.05;
+          updateCatAnimation(this.localRig, {
+            delta,
+            elapsed: this.totalElapsed,
+            horizontalSpeed: 0,
+            verticalVel: 0,
+            isGrounded: true,
+            isRunning: false,
+            isRagdoll: false,
+            isSitting: true,
+            emote: this.currentEmote,
+            emoteTimeLeft: this.emoteTimeLeft,
+            targetPitchSlope: 0,
+            targetRollSlope: 0,
+          });
+          this.wasGroundedPrev = false;
+          return;
+        }
+      }
+      this.activeSwingRide = null;
+    }
+
+    // Active Ship ride: lock cat smoothly onto its exact assigned open-top seat!
+    if (this.activeShipRide) {
+      const ent = this.shipEntities.get(this.activeShipRide.id);
+      if (ent) {
+        this.interactPrompt = null;
+        this.nearbySeesaw = null;
+        this.nearbySwing = null;
+        this.nearbySlide = null;
+        this.nearbyShip = null;
+        this.standingOnShipId = null;
+        ent.model.group.updateMatrixWorld(true);
+        const anchor = ent.model.seatAnchors[this.activeShipRide.seatIdx];
+        if (anchor) {
+          anchor.getWorldPosition(this.playerPos);
+          anchor.getWorldQuaternion(this._q1);
+          this.playerUp.copy(ent.pos).normalize();
+          this.playerForward.set(0, 0, 1).applyQuaternion(this._q1);
+          this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+          this.playerVel.copy(ent.vel);
+          this.isGrounded = true;
+          this.currentSurface = 'wood';
+          this.localRig.root.position.copy(this.playerPos);
+          this.localRig.root.quaternion.copy(this._q1);
+          // Hide cat ground contact shadow while seated inside the ship hull
+          const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+          shMat.opacity = 0.22;
+          this.localRig.contactShadow.position.y = -0.34;
+          updateCatAnimation(this.localRig, {
+            delta,
+            elapsed: this.totalElapsed,
+            horizontalSpeed: 0,
+            verticalVel: 0,
+            isGrounded: true,
+            isRunning: false,
+            isRagdoll: false,
+            isSitting: true,
+            emote: this.currentEmote,
+            emoteTimeLeft: this.emoteTimeLeft,
+            targetPitchSlope: 0,
+            targetRollSlope: 0,
+          });
+          this.wasGroundedPrev = true;
+          return;
+        }
+      }
+      this.activeShipRide = null;
+      this.shipThrustUp = false;
+      this.shipThrustDown = false;
+    }
+
+    // Active Slide ride: balanced, brisk gravity acceleration identical on both curved & straight slides!
+    if (this.activeSlideRide) {
+      this.interactPrompt = null;
+      this.nearbySeesaw = null;
+      this.nearbySwing = null;
+      this.nearbySlide = null;
+      this.nearbyShip = null;
+      this.stepActiveSlide(delta);
+      return;
+    }
+
+    const collider = this.localRig.collider;
+    const bodyColR = collider.bodyRadius * this.localRig.animState.growthScale;
+    const blockedMovement = this.isRagdoll || this.faintTimeLeft > 0;
+
+    // 1. Update local planet up normal & keep forward/camera tangent vectors orthonormal via parallel transport
+    const prevUp = this._v4.copy(this.playerUp);
+    this.playerUp.copy(this.playerPos).normalize();
+    this._q1.setFromUnitVectors(prevUp, this.playerUp);
+    this.playerForward.applyQuaternion(this._q1);
+    this.camForwardBasis.applyQuaternion(this._q1);
+    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
+
+    // 2. Read WASD / Arrows / Mobile Joystick input relative to camera spherical frame
+    let inX = 0;
+    let inZ = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inZ += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inZ -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inX += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inX -= 1;
+
+    if (Math.abs(this.joystickX) > 0.05 || Math.abs(this.joystickY) > 0.05) {
+      inX = this.joystickX;
+      inZ = -this.joystickY;
+    }
+
+    const inputLen = Math.hypot(inX, inZ);
+    const camRight = this._right.crossVectors(this.camForwardBasis, this.playerUp).normalize();
+    this._moveDir.set(0, 0, 0);
+    if (inputLen > 0.01 && !blockedMovement) {
+      this._moveDir
+        .addScaledVector(this.camForwardBasis, inZ)
+        .addScaledVector(camRight, inX)
+        .normalize();
+      if (this.currentEmote === 'sleep' || this.currentEmote === 'dance') {
+        this.currentEmote = null;
+        this.emoteTimeLeft = 0;
+      }
+    }
+
+    // Decompose velocity into radial (up/down) & tangential (horizontal across sphere)
+    let radialVel = this.playerVel.dot(this.playerUp);
+    const tangentVel = this._v1.copy(this.playerVel).addScaledVector(this.playerUp, -radialVel);
+
+    // Strength NEVER decreases! Temporary energy drain applies only while sprinting continuously
+    // and recovers faster when stopping; adaptation heavily reduces sprint energy cost.
+    const strBonus = Math.min(0.28, Math.max(0, this.selfStats.strength - 10) * 0.008);
+    const terrainNormTup = getPlanetTerrainNormal(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+    this._v3.set(terrainNormTup.x, terrainNormTup.y, terrainNormTup.z);
+    const slopeDot = this._v3.dot(this.playerUp);
+
+    if (this.selfStats.energy <= 0.5) {
+      this.exhaustedFromRun = true;
+    } else if (this.selfStats.energy >= 12) {
+      this.exhaustedFromRun = false;
+    }
+    const wantsRun = this.isRunning && !this.exhaustedFromRun && this.selfStats.energy > 0.5;
+    const baseMax = wantsRun ? 14.0 : 7.4;
+    const maxSpeed = baseMax * (0.88 + 0.12 * this.localRig.dna.proportions.scale) * (1 + strBonus * 0.55);
+    const targetSpeed = inputLen > 0.01 && !blockedMovement ? maxSpeed * Math.min(1, inputLen) : 0;
+    const targetTanVel = this._v2.copy(this._moveDir).multiplyScalar(targetSpeed);
+    const accelLambda = this.isGrounded ? (targetSpeed > 0 ? 15.0 : 14.5) : 5.2;
+    tangentVel.x = THREE.MathUtils.damp(tangentVel.x, targetTanVel.x, accelLambda, delta);
+    tangentVel.y = THREE.MathUtils.damp(tangentVel.y, targetTanVel.y, accelLambda, delta);
+    tangentVel.z = THREE.MathUtils.damp(tangentVel.z, targetTanVel.z, accelLambda, delta);
+
+    // Slight realistic sliding only when ragdolling on steep rock faces
+    if (this.isGrounded && !this.isOnSlideDeck && this.isRagdoll && slopeDot < 0.85) {
+      const slopeTangent = this._v3.addScaledVector(this.playerUp, -slopeDot);
+      tangentVel.addScaledVector(slopeTangent, 18 * delta);
+    }
+
+    // Rotate cat crisply toward movement heading
+    if (this._moveDir.lengthSq() > 0.05 && !this.isRagdoll) {
+      const blend = 1 - Math.exp(-16 * delta);
+      this.playerForward.lerp(this._moveDir, blend);
+      this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    }
+    if (this.currentEmote === 'spin' && this.emoteTimeLeft > 0) {
+      this._q2.setFromAxisAngle(this.playerUp, delta * 11);
+      this.playerForward.applyQuaternion(this._q2);
+      this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    }
+
+    // 3. Apply spherical planet gravity + independent physical Moon gravity (never disturbs planet!)
+    radialVel -= GRAVITY_ACCEL * delta;
+    this.playerVel.copy(tangentVel).addScaledVector(this.playerUp, radialVel);
+
+    // Physical Moon own gravity field (gentle lunar pull only when close to the Moon)
+    const moonDiff = this._v2.copy(this.lastTelemetry.moonPos).sub(this.playerPos);
+    const moonDist = moonDiff.length();
+    if (moonDist < MOON_GRAVITY_RANGE && moonDist > 0.1) {
+      const falloff = Math.pow(Math.max(0, 1 - moonDist / MOON_GRAVITY_RANGE), 1.4);
+      this.playerVel.addScaledVector(moonDiff.multiplyScalar(1 / moonDist), MOON_GRAVITY_ACCEL * falloff * delta);
+    }
+
+    this._prevPlayerPos.copy(this.playerPos);
+    this.playerPos.addScaledVector(this.playerVel, delta);
+
+    // Solid physical surface collision against the Moon & Sun bodies
+    const toPlayerMoon = this._v2.copy(this.playerPos).sub(this.lastTelemetry.moonPos);
+    const dMoon = toPlayerMoon.length();
+    const minMoonR = MOON_RADIUS + bodyColR;
+    if (dMoon < minMoonR && dMoon > 1e-4) {
+      toPlayerMoon.multiplyScalar(1 / dMoon);
+      this.playerPos.copy(this.lastTelemetry.moonPos).addScaledVector(toPlayerMoon, minMoonR);
+      const vn = this.playerVel.dot(toPlayerMoon);
+      if (vn < 0) this.playerVel.addScaledVector(toPlayerMoon, -vn);
+    }
+    const toPlayerSun = this._v2.copy(this.playerPos).sub(this.lastTelemetry.sunPos);
+    const dSun = toPlayerSun.length();
+    const minSunR = SUN_RADIUS + bodyColR;
+    if (dSun < minSunR && dSun > 1e-4) {
+      toPlayerSun.multiplyScalar(1 / dSun);
+      this.playerPos.copy(this.lastTelemetry.sunPos).addScaledVector(toPlayerSun, minSunR);
+      const vn = this.playerVel.dot(toPlayerSun);
+      if (vn < 0) this.playerVel.addScaledVector(toPlayerSun, -vn);
+    }
+
+    // Recompute radial unit direction & distance after movement
+    this.playerUp.copy(this.playerPos).normalize();
+    const curRadius = this.playerPos.length();
+
+    // 4. Physical trampoline entry, stabilization & endless auto-bounce
+    const hasMoveInput = inputLen > 0.05 && !blockedMovement;
+    if (blockedMovement) {
+      this.activeTrampolineIdx = null;
+    }
+
+    // Detect entering a trampoline perimeter and smoothly stepping up onto its top mat
+    if (this.activeTrampolineIdx === null && !blockedMovement) {
+      for (let i = 0; i < this.trampolineColliders.length; i++) {
+        const tr = this.trampolineColliders[i];
+        const dot = this.playerUp.dot(tr.dir);
+        if (dot < 0.995) continue;
+        const arc = Math.acos(Math.min(1, dot)) * PLANET_RADIUS;
+        if (arc <= tr.radius + bodyColR * 0.25 && curRadius >= tr.baseRadius - 0.5 && curRadius <= tr.surfaceRadius + 0.65) {
+          const toCenter = this._v2.copy(tr.dir).addScaledVector(this.playerUp, -dot);
+          const movingInto = !hasMoveInput || arc < tr.radius * 0.96 || (toCenter.lengthSq() > 1e-6 && this._moveDir.dot(toCenter) > -0.15);
+          if (movingInto) {
+            this.activeTrampolineIdx = i;
+            const dynSurf = tr.surfaceRadius - tr.deflection * 0.7;
+            if (curRadius < dynSurf) {
+              this.playerPos.copy(this.playerUp).multiplyScalar(dynSurf);
+            }
+            tr.deflection = Math.min(0.38, tr.deflection + 0.26);
+            tr.deflectionVel = 1.75;
+            tr.rimShake = 0.06;
+            tr.rimShakeVel = 0.42;
+            radialVel = 15.8;
+            this.isGrounded = false;
+            this.currentSurface = 'trampoline';
+            this.lastContactWasTrampoline = true;
+            this.localRig.animState.landSquash = 0.62;
+            this.audio.playJump(true);
+            this.playerVel.copy(tangentVel).addScaledVector(this.playerUp, radialVel);
+            break;
+          }
+        }
+      }
+    }
+
+    // Stabilize cat right above its active trampoline so it bounces non-stop until moved away
+    if (this.activeTrampolineIdx !== null) {
+      const tr = this.trampolineColliders[this.activeTrampolineIdx];
+      const dot = this.playerUp.dot(tr.dir);
+      const arc = Math.acos(Math.min(1, Math.max(-1, dot))) * PLANET_RADIUS;
+      if (arc > tr.radius + bodyColR * 0.45 && hasMoveInput) {
+        this.activeTrampolineIdx = null;
+      } else if (!hasMoveInput) {
+        // Gently damp horizontal drift and pull slightly back over the mat center
+        tangentVel.multiplyScalar(Math.exp(-8.5 * delta));
+        if (arc > 0.14) {
+          const inward = this._v2.copy(tr.dir).addScaledVector(this.playerUp, -dot);
+          if (inward.lengthSq() > 1e-6) {
+            inward.normalize();
+            const pullSpeed = Math.min(5.2, arc * 2.8);
+            tangentVel.addScaledVector(inward, pullSpeed * Math.min(1, delta * 9.0));
+            this.playerPos.addScaledVector(inward, Math.min(arc, arc * Math.min(1, delta * 4.5)));
+            this.playerUp.copy(this.playerPos).normalize();
+          }
+        }
+        this.playerVel.copy(tangentVel).addScaledVector(this.playerUp, radialVel);
+      } else if (arc > tr.radius * 1.15) {
+        // Player steered clear of trampoline while airborne
+        this.activeTrampolineIdx = null;
+      }
+    }
+
+    // 5. Ground, trampoline mat & elevated platform collision
+    const curRadiusPost = this.playerPos.length();
+    const sample = this.sampleGroundAt(this.playerUp, curRadiusPost);
+    this.currentSurface = sample.surface;
+    this.isOnSlideDeck = Boolean(sample.onSlideDeck);
+    this.standingOnShipId = typeof sample.shipId === 'number' ? sample.shipId : null;
+
+    if (curRadiusPost <= sample.radius) {
+      this.playerPos.copy(this.playerUp).multiplyScalar(sample.radius);
+
+      // Landing squash & surface-specific impact audio!
+      if (!this.wasGroundedPrev && radialVel < -3.5) {
+        this.localRig.animState.landSquash = Math.min(1.0, Math.abs(radialVel) / 14);
+        this.audio.playLanding(sample.surface, Math.abs(radialVel));
+      }
+
+      if (sample.surface === 'trampoline' && !blockedMovement) {
+        // Find matching trampoline for elastic spring compression
+        let hitIdx = this.activeTrampolineIdx;
+        if (hitIdx === null) {
+          for (let i = 0; i < this.trampolineColliders.length; i++) {
+            const tr = this.trampolineColliders[i];
+            const dot = this.playerUp.dot(tr.dir);
+            if (dot < 0.996) continue;
+            const arc = Math.acos(Math.min(1, dot)) * PLANET_RADIUS;
+            if (arc < tr.radius * 1.05) {
+              hitIdx = i;
+              break;
+            }
+          }
+        }
+        if (hitIdx !== null) {
+          const tr = this.trampolineColliders[hitIdx];
+          this.activeTrampolineIdx = hitIdx;
+          tr.deflection = Math.min(0.40, tr.deflection + 0.28);
+          tr.deflectionVel = 1.9;
+          tr.rimShake = 0.065;
+          tr.rimShakeVel = 0.45;
+        }
+        radialVel = 15.8;
+        this.isGrounded = false;
+        this.lastContactWasTrampoline = true;
+        this.localRig.animState.landSquash = Math.max(this.localRig.animState.landSquash, 0.58);
+        this.audio.playJump(true);
+      } else {
+        if (sample.surface === 'trampoline') {
+          // Ragdolled/fainted cat still compresses the mat softly when landing on top
+          for (const tr of this.trampolineColliders) {
+            if (this.playerUp.dot(tr.dir) >= 0.996 && Math.abs(radialVel) > 2.0) {
+              tr.deflection = Math.min(0.24, tr.deflection + Math.abs(radialVel) * 0.02);
+              tr.deflectionVel = Math.max(tr.deflectionVel, 0.8);
+              break;
+            }
+          }
+        } else {
+          this.activeTrampolineIdx = null;
+        }
+        radialVel = 0;
+        this.isGrounded = true;
+        this.lastContactWasTrampoline = sample.surface === 'trampoline';
+      }
+      this.playerVel.copy(tangentVel).addScaledVector(this.playerUp, radialVel);
+    } else {
+      this.isGrounded = false;
+      this.lastContactWasTrampoline = false;
+    }
+
+    // 5. Mesh-derived collisions against Tree Trunks, Tower Pillars & Boulders
+    const curRNow = this.playerPos.length();
+    // Trees
+    for (const tr of this.treeColliders) {
+      const dot = this.playerUp.dot(tr.dir);
+      if (dot < 0.996) continue;
+      if (curRNow > tr.baseRadius + tr.trunkHeight + 1.0) continue;
+      const minSep = tr.trunkRadius * 0.92 + bodyColR;
+      const treePt = this._v3.copy(tr.dir).multiplyScalar(curRNow);
+      const diff = this._v2.copy(this.playerPos).sub(treePt);
+      const dist = diff.length();
+      if (dist < minSep && dist > 1e-4) {
+        diff.multiplyScalar((minSep - dist) / dist);
+        this.playerPos.add(diff);
+        // Remove velocity component into trunk
+        const nrm = diff.normalize();
+        const vn = this.playerVel.dot(nrm);
+        if (vn < 0) this.playerVel.addScaledVector(nrm, -vn);
+      }
+    }
+
+    // Tower pillars
+    for (const tw of this.towerColliders) {
+      const dot = this.playerUp.dot(tw.dir);
+      if (dot < 0.996) continue;
+      if (curRNow > tw.baseRadius + tw.height - tw.platformThickness * 0.6) continue;
+      const minSep = tw.pillarRadius + bodyColR;
+      const pillarPt = this._v3.copy(tw.dir).multiplyScalar(curRNow);
+      const diff = this._v2.copy(this.playerPos).sub(pillarPt);
+      const dist = diff.length();
+      if (dist < minSep && dist > 1e-4) {
+        diff.multiplyScalar((minSep - dist) / dist);
+        this.playerPos.add(diff);
+        const nrm = diff.normalize();
+        const vn = this.playerVel.dot(nrm);
+        if (vn < 0) this.playerVel.addScaledVector(nrm, -vn);
+      }
+    }
+
+    // Boulders
+    for (const rk of this.rockColliders) {
+      const diff = this._v2.copy(this.playerPos).sub(rk.worldCenter);
+      const minSep = rk.radius + bodyColR;
+      const distSq = diff.lengthSq();
+      if (distSq < minSep * minSep && distSq > 1e-4) {
+        const dist = Math.sqrt(distSq);
+        const nrm = diff.multiplyScalar(1 / dist);
+        const upDot = nrm.dot(this.playerUp);
+        if (upDot > 0.62) {
+          // Cats can gracefully climb/stand on top of gentle boulders!
+          this.playerPos.copy(rk.worldCenter).addScaledVector(nrm, minSep);
+          this.isGrounded = true;
+          const vn = this.playerVel.dot(nrm);
+          if (vn < 0) this.playerVel.addScaledVector(nrm, -vn);
+        } else {
+          this.playerPos.addScaledVector(nrm, minSep - dist);
+          const vn = this.playerVel.dot(nrm);
+          if (vn < 0) this.playerVel.addScaledVector(nrm, -vn);
+        }
+      }
+    }
+
+    // Soft elastic cat-to-cat body collision using BOTH cats' real mesh radii!
+    for (const rp of this.remotePlayers.values()) {
+      const diff = this._v2.copy(this.playerPos).sub(rp.currentPos);
+      const minSep = bodyColR + rp.rig.collider.bodyRadius;
+      const distSq = diff.lengthSq();
+      if (distSq < minSep * minSep && distSq > 1e-4) {
+        const dist = Math.sqrt(distSq);
+        const push = (minSep - dist) * 0.48;
+        diff.multiplyScalar(1 / dist);
+        this.playerPos.addScaledVector(diff, push);
+      }
+    }
+
+    // Solid physical collision against ALL slide tower railings & stair handrails (swept anti-tunneling, impassable!)
+    if (this.slideTowerEntities.length > 0 && !this.activeSlideRide) {
+      const railRadius = Math.max(0.32, bodyColR * 0.90) + 0.16;
+      const localPt = this._v5;
+      const localVel = this._v4;
+      const prevLocal = this._prevLocalPt;
+      for (const st of this.slideTowerEntities) {
+        if (this.playerUp.dot(st.dir) < 0.96) continue;
+        localPt.copy(this.playerPos).sub(st.basePos).applyQuaternion(st.invQuat);
+        prevLocal.copy(this._prevPlayerPos).sub(st.basePos).applyQuaternion(st.invQuat);
+        const curInBox =
+          localPt.x >= -7.5 && localPt.x <= 7.5 &&
+          localPt.z >= -23.0 && localPt.z <= 7.5 &&
+          localPt.y <= st.platformHeight + 6.0;
+        const prevInBox =
+          prevLocal.x >= -7.5 && prevLocal.x <= 7.5 &&
+          prevLocal.z >= -23.0 && prevLocal.z <= 7.5 &&
+          prevLocal.y <= st.platformHeight + 6.0;
+        if (!curInBox && !prevInBox) continue;
+
+        localVel.copy(this.playerVel).applyQuaternion(st.invQuat);
+        let pushedAny = false;
+
+        // 1. Continuous swept 2D segment-crossing check prevents sprinting/tunneling through thin railings
+        const stepDx = localPt.x - prevLocal.x;
+        const stepDz = localPt.z - prevLocal.z;
+        const stepLenSq = stepDx * stepDx + stepDz * stepDz;
+        const canSweep = stepLenSq > 1e-10 && stepLenSq < 144.0;
+        if (canSweep) {
+          for (let sweepPass = 0; sweepPass < 3; sweepPass++) {
+            const d1x = localPt.x - prevLocal.x;
+            const d1z = localPt.z - prevLocal.z;
+            if (d1x * d1x + d1z * d1z < 1e-10) break;
+
+            let bestU = Infinity;
+            let bestNx = 0;
+            let bestNz = 0;
+            let hitSeg: (typeof st.model.railings)[number] | null = null;
+
+            for (const seg of st.model.railings) {
+              const abx = seg.x2 - seg.x1;
+              const abz = seg.z2 - seg.z1;
+              const cross = d1x * abz - d1z * abx;
+              if (Math.abs(cross) < 1e-8) continue;
+
+              const rpx = seg.x1 - prevLocal.x;
+              const rpz = seg.z1 - prevLocal.z;
+              const u = (rpx * abz - rpz * abx) / cross;
+              if (u < 0 || u > 1 || u >= bestU) continue;
+              const t = (rpx * d1z - rpz * d1x) / cross;
+              if (t < 0 || t > 1) continue;
+
+              const yAtHit = prevLocal.y + (localPt.y - prevLocal.y) * u;
+              const yMin = seg.y1Min + (seg.y2Min - seg.y1Min) * t;
+              const yMax = seg.y1Max + (seg.y2Max - seg.y1Max) * t;
+              if (yAtHit + 0.85 < yMin || yAtHit > yMax) continue;
+
+              const segLen = Math.hypot(abx, abz);
+              if (segLen < 1e-6) continue;
+              let nx = -abz / segLen;
+              let nz = abx / segLen;
+              const sidePrev = (prevLocal.x - seg.x1) * nx + (prevLocal.z - seg.z1) * nz;
+              if (sidePrev < -1e-5 || (Math.abs(sidePrev) <= 1e-5 && d1x * nx + d1z * nz > 0)) {
+                nx = -nx;
+                nz = -nz;
+              }
+              bestU = u;
+              bestNx = nx;
+              bestNz = nz;
+              hitSeg = seg;
+            }
+
+            if (!hitSeg) break;
+            const sideCur = (localPt.x - hitSeg.x1) * bestNx + (localPt.z - hitSeg.z1) * bestNz;
+            const push = (railRadius + 0.008) - sideCur;
+            if (push > 0) {
+              localPt.x += bestNx * push;
+              localPt.z += bestNz * push;
+            }
+            const vn = localVel.x * bestNx + localVel.z * bestNz;
+            if (vn < 0) {
+              localVel.x -= bestNx * vn;
+              localVel.z -= bestNz * vn;
+            }
+            pushedAny = true;
+          }
+        }
+
+        // 2. 3-iteration closest-point pushback keeps corners & railing thickness strictly solid
+        for (let iter = 0; iter < 3; iter++) {
+          for (const seg of st.model.railings) {
+            const abx = seg.x2 - seg.x1;
+            const abz = seg.z2 - seg.z1;
+            const lenSq = abx * abx + abz * abz;
+            const t = lenSq > 1e-6
+              ? THREE.MathUtils.clamp(((localPt.x - seg.x1) * abx + (localPt.z - seg.z1) * abz) / lenSq, 0, 1)
+              : 0;
+            const yMin = seg.y1Min + (seg.y2Min - seg.y1Min) * t;
+            const yMax = seg.y1Max + (seg.y2Max - seg.y1Max) * t;
+            if (localPt.y + 0.85 < yMin || localPt.y > yMax) continue;
+
+            const cx = seg.x1 + abx * t;
+            const cz = seg.z1 + abz * t;
+            const dx = localPt.x - cx;
+            const dz = localPt.z - cz;
+            const distSq = dx * dx + dz * dz;
+            if (distSq < railRadius * railRadius) {
+              let nx = 0;
+              let nz = 0;
+              let dist = Math.sqrt(distSq);
+              if (dist > 1e-4) {
+                nx = dx / dist;
+                nz = dz / dist;
+              } else {
+                const segLen = Math.sqrt(lenSq) || 1;
+                nx = -abz / segLen;
+                nz = abx / segLen;
+                if ((prevLocal.x - cx) * nx + (prevLocal.z - cz) * nz < 0) {
+                  nx = -nx;
+                  nz = -nz;
+                }
+                dist = 0;
+              }
+              const push = railRadius - dist;
+              localPt.x += nx * push;
+              localPt.z += nz * push;
+              const vn = localVel.x * nx + localVel.z * nz;
+              if (vn < 0) {
+                localVel.x -= nx * vn;
+                localVel.z -= nz * vn;
+              }
+              pushedAny = true;
+            }
+          }
+        }
+        if (pushedAny) {
+          this.playerPos.copy(localPt).applyQuaternion(st.quat).add(st.basePos);
+          this.playerVel.copy(localVel).applyQuaternion(st.quat);
+        }
+      }
+    }
+
+    // Solid hover-ship outer hull side walls (prevent walking through hull below open deck)
+    if (this.shipEntities.size > 0) {
+      const localPt = this._v4;
+      const localVel = this._v3;
+      const hullPadX = SHIP_HULL_HALF_W + bodyColR * 0.9;
+      const hullPadZ = SHIP_HULL_HALF_L + bodyColR * 0.9;
+      for (const sh of this.shipEntities.values()) {
+        if (this.playerPos.distanceToSquared(sh.pos) > 85) continue;
+        localPt.copy(this.playerPos).sub(sh.pos).applyQuaternion(sh.invQuat);
+        if (localPt.y < -0.5 || localPt.y > SHIP_DECK_Y - 0.14) continue;
+        if (Math.abs(localPt.x) < hullPadX && Math.abs(localPt.z) < hullPadZ) {
+          localVel.copy(this.playerVel).applyQuaternion(sh.invQuat);
+          const penX = hullPadX - Math.abs(localPt.x);
+          const penZ = hullPadZ - Math.abs(localPt.z);
+          if (penX < penZ) {
+            const sx = localPt.x >= 0 ? 1 : -1;
+            localPt.x = sx * hullPadX;
+            if (localVel.x * sx < 0) localVel.x = 0;
+          } else {
+            const sz = localPt.z >= 0 ? 1 : -1;
+            localPt.z = sz * hullPadZ;
+            if (localVel.z * sz < 0) localVel.z = 0;
+          }
+          this.playerPos.copy(localPt).applyQuaternion(sh.quat).add(sh.pos);
+          this.playerVel.copy(localVel).applyQuaternion(sh.quat);
+        }
+      }
+    }
+
+    // Keep player position flush on sphere direction
+    this.playerUp.copy(this.playerPos).normalize();
+    const finalGround = this.sampleGroundAt(this.playerUp, this.playerPos.length());
+    this.isOnSlideDeck = Boolean(finalGround.onSlideDeck);
+    if (this.playerPos.length() < finalGround.radius) {
+      this.playerPos.copy(this.playerUp).multiplyScalar(finalGround.radius);
+      this.isGrounded = true;
+      this.standingOnShipId = typeof finalGround.shipId === 'number' ? finalGround.shipId : null;
+    }
+    this.coyoteTimeLeft = this.isGrounded ? 0.12 : Math.max(0, this.coyoteTimeLeft - delta);
+
+    // 6. Compute exact 4-paw slope pitch & roll from the cat's actual footprint on terrain!
+    const pawHalfZ = collider.bodyHalfLength * 0.92;
+    const pawHalfX = collider.bodyRadius * 0.85;
+    const rightVec = this._right.crossVectors(this.playerUp, this.playerForward).normalize();
+
+    const samplePawR = (ox: number, oz: number): number => {
+      const pt = this._v3
+        .copy(this.playerPos)
+        .addScaledVector(rightVec, ox)
+        .addScaledVector(this.playerForward, oz)
+        .normalize();
+      return this.sampleGroundAt(pt, this.playerPos.length() + 0.5).radius;
+    };
+
+    const rFront = (samplePawR(-pawHalfX, pawHalfZ) + samplePawR(pawHalfX, pawHalfZ)) * 0.5;
+    const rBack = (samplePawR(-pawHalfX, -pawHalfZ) + samplePawR(pawHalfX, -pawHalfZ)) * 0.5;
+    const rLeft = (samplePawR(-pawHalfX, pawHalfZ) + samplePawR(-pawHalfX, -pawHalfZ)) * 0.5;
+    const rRight = (samplePawR(pawHalfX, pawHalfZ) + samplePawR(pawHalfX, -pawHalfZ)) * 0.5;
+
+    const targetPitchSlope = Math.max(-0.55, Math.min(0.55, Math.atan2(rBack - rFront, pawHalfZ * 2)));
+    const targetRollSlope = Math.max(-0.42, Math.min(0.42, Math.atan2(rRight - rLeft, pawHalfX * 2)));
+
+    // 7. Apply transform & update fluid unique cat animations + paw-synced footsteps!
+    this.buildOrientationFromUpForward(this._q1, this.playerUp, this.playerForward);
+    this.localRig.root.position.copy(this.playerPos);
+    this.localRig.root.quaternion.copy(this._q1);
+
+    // Contact shadow fades softly higher in the air
+    const altitude = Math.max(0, this.playerPos.length() - finalGround.radius);
+    const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+    shMat.opacity = Math.max(0.14, 0.72 - altitude * 0.06);
+    this.localRig.contactShadow.position.y = -altitude + 0.05;
+
+    if (this.emoteTimeLeft > 0) {
+      this.emoteTimeLeft = Math.max(0, this.emoteTimeLeft - delta);
+      if (this.emoteTimeLeft === 0) this.currentEmote = null;
+    }
+
+    const horSpeed = tangentVel.length();
+    // Strength NEVER decreases or resets! Energy drains temporarily while sprinting non-stop
+    // depending on stamina adaptation, and recovers slightly faster when stopped.
+    const adaptNorm = Math.min(1, this.selfStats.staminaAdaptation / 100);
+    const curRForStats = this.playerPos.length();
+    if (this.isGrounded && horSpeed > 0.5 && !this.isRagdoll) {
+      const stepDist = horSpeed * delta;
+      this.selfStats.distanceRunM += stepDist;
+      const climbGain = curRForStats - this.prevRadialForClimb;
+      if (climbGain > 0.002 && climbGain < 1.5 && this.currentSurface !== 'trampoline' && this.activeTrampolineIdx === null) {
+        this.selfStats.hillClimbM += climbGain;
+        this.selfStats.staminaAdaptation = Math.min(100, this.selfStats.staminaAdaptation + climbGain * 0.16);
+        this.selfStats.strength = Math.min(9999, this.selfStats.strength + climbGain * 0.015);
+      }
+      if (wantsRun) {
+        // Adapted cats spend very little energy while sprinting (4.2/s -> 0.67/s at 100% adaptation)
+        const drainRate = 4.2 * (1 - adaptNorm * 0.84);
+        this.selfStats.energy = Math.max(0, this.selfStats.energy - drainRate * delta);
+        this.selfStats.staminaAdaptation = Math.min(100, this.selfStats.staminaAdaptation + stepDist * 0.014);
+      } else if (this.selfStats.energy < 100) {
+        this.selfStats.energy = Math.min(100, this.selfStats.energy + 3.4 * delta);
+      }
+      this.statsDirty = true;
+    } else if (this.selfStats.energy < 100) {
+      // Stopped / resting recovers slightly faster than max sprint drain (5.4/s vs 4.2/s; sleep 9.0/s)
+      const recoverRate = this.currentEmote === 'sleep' ? 9.0 : 5.4;
+      this.selfStats.energy = Math.min(100, this.selfStats.energy + recoverRate * delta);
+      this.statsDirty = true;
+    }
+    this.prevRadialForClimb = curRForStats;
+
+    this.updateProximityPrompt();
+
+    updateCatAnimation(this.localRig, {
+      delta,
+      elapsed: this.totalElapsed,
+      horizontalSpeed: horSpeed,
+      verticalVel: radialVel,
+      isGrounded: this.isGrounded,
+      isRunning: wantsRun,
+      isRagdoll: this.isRagdoll,
+      isFainted: this.faintTimeLeft > 0,
+      isBiting: this.biteAnimTimer > 0,
+      emote: this.currentEmote,
+      emoteTimeLeft: this.emoteTimeLeft,
+      targetPitchSlope,
+      targetRollSlope,
+      onPawStep: () => {
+        if (this.isGrounded && horSpeed > 0.8 && !blockedMovement) {
+          this.audio.playFootstep(this.currentSurface, this.isRunning, Math.min(1.1, horSpeed / 6.5));
+        }
+      },
+    });
+
+    this.wasGroundedPrev = this.isGrounded;
+  }
+
+  private stepPlaygroundVisuals(delta: number): void {
+    const dt = Math.min(0.05, delta);
+    const smoothK = 1 - Math.exp(-16 * dt);
+    for (const ss of this.seesawEntities.values()) {
+      ss.displayAngle = THREE.MathUtils.lerp(ss.displayAngle, ss.state.angle, smoothK);
+      ss.model.beamPivot.rotation.z = -ss.displayAngle;
+      ss.model.group.updateMatrixWorld(true);
+    }
+
+    // True 60Hz smooth damped pendulum physics (matches server equation — ZERO choppiness!)
+    const maxAngle = 1.22;
+    const subSteps = 2;
+    const subDt = dt / subSteps;
+    for (const sw of this.swingEntities.values()) {
+      for (let i = 0; i < sw.displayAngles.length; i++) {
+        let ang = sw.displayAngles[i];
+        let vel = sw.displayAngVels[i];
+        if (Math.abs(ang) < 0.0008 && Math.abs(vel) < 0.002) {
+          ang = 0;
+          vel = 0;
+        } else {
+          for (let s = 0; s < subSteps; s++) {
+            const acc = -5.6 * Math.sin(ang) - 0.34 * vel;
+            vel += acc * subDt;
+            ang += vel * subDt;
+            if (ang > maxAngle) {
+              ang = maxAngle;
+              vel = -Math.abs(vel) * 0.25;
+            } else if (ang < -maxAngle) {
+              ang = -maxAngle;
+              vel = Math.abs(vel) * 0.25;
+            }
+          }
+        }
+        sw.displayAngles[i] = ang;
+        sw.displayAngVels[i] = vel;
+        sw.model.pivots[i].rotation.x = ang;
+      }
+      sw.model.group.updateMatrixWorld(true);
+    }
+  }
+
+  private stepShips(delta: number): void {
+    const dt = Math.min(0.05, delta);
+    const nowMs = performance.now();
+
+    for (const sh of this.shipEntities.values()) {
+      sh.prevPos.copy(sh.pos);
+      sh.prevQuat.copy(sh.quat);
+      sh.invPrevQuat.copy(sh.invQuat);
+
+      const isLocallyDriven = Boolean(
+        this.activeShipRide && this.activeShipRide.id === sh.id && this.activeShipRide.isDriver,
+      );
+
+      let steerRollTarget = 0;
+      let steerPitchTarget = 0;
+      let yokeTarget = 0;
+      let forwardSpeedRatio = 0;
+
+      if (isLocallyDriven) {
+        const up = this._v1.copy(sh.pos).normalize();
+        const curShipFwd = this._v2.set(0, 0, 1).applyQuaternion(sh.quat);
+        this.reorthogonalizeTangent(curShipFwd, up);
+
+        // Read WASD / Arrow / Mobile Joystick steering relative to camera frame
+        let inX = 0;
+        let inZ = 0;
+        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inZ += 1;
+        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inZ -= 1;
+        if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inX += 1;
+        if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inX -= 1;
+        if (Math.abs(this.joystickX) > 0.05 || Math.abs(this.joystickY) > 0.05) {
+          inX = this.joystickX;
+          inZ = -this.joystickY;
+        }
+        const inputLen = Math.min(1, Math.hypot(inX, inZ));
+
+        const camFwd = this._v3.copy(this.camForwardBasis);
+        this.reorthogonalizeTangent(camFwd, up);
+        const camRight = this._right.crossVectors(camFwd, up).normalize();
+
+        const moveDir = this._moveDir.set(0, 0, 0);
+        if (inputLen > 0.06) {
+          moveDir.addScaledVector(camFwd, inZ).addScaledVector(camRight, inX).normalize();
+        }
+
+        // Decompose velocity into radial (up/down) & horizontal tangent
+        let vRad = sh.vel.dot(up);
+        const vHoriz = this._v4.copy(sh.vel).addScaledVector(up, -vRad);
+
+        const groundR = getPlanetSurfaceRadius(up.x, up.y, up.z);
+        const curR = sh.pos.length();
+        const alt = Math.max(0, curR - groundR);
+        const inSpace = alt >= SHIP_GRAVITY_MAX_ALT;
+        const gravFactor = Math.max(0, Math.min(1, 1 - Math.max(0, alt - 65) / 30));
+
+        const wantUp = this.shipThrustUp || this.keys.has('Space');
+        const wantDown = this.shipThrustDown || this.keys.has('KeyC');
+        sh.thrustUp = wantUp;
+        sh.thrustDown = wantDown;
+        sh.isInSpace = inSpace;
+
+        if (wantUp) {
+          vRad = Math.min(24.0, vRad + 28.0 * dt);
+        } else if (wantDown) {
+          vRad = Math.max(-24.0, vRad - 26.0 * dt);
+        } else if (inSpace) {
+          // Out in outer space: ZERO gravity! Ship stays floating peacefully where released.
+          vRad *= Math.exp(-4.2 * dt);
+          if (Math.abs(vRad) < 0.03) vRad = 0;
+        } else if (alt > 0.04 || vRad > 0.02) {
+          // Inside planet gravity: falls faster and faster until landing smoothly!
+          vRad = Math.max(-34.0, vRad - SHIP_GRAVITY_ACCEL * gravFactor * dt);
+        } else {
+          vRad = 0;
+        }
+
+        // Horizontal flight speed (fluid & responsive on joystick & keyboard)
+        const maxCruise = alt > 0.25 || wantUp ? 25.0 : 12.5;
+        const targetHoriz = this._v5.copy(moveDir).multiplyScalar(maxCruise * inputLen);
+        const hAccel = inputLen > 0.06 ? 6.8 : alt > 0.25 ? 2.4 : 8.5;
+        vHoriz.lerp(targetHoriz, 1 - Math.exp(-hAccel * dt));
+
+        // Gently rotate ship nose toward travel direction when steering
+        if (inputLen > 0.08) {
+          const turnCross = this._v5.crossVectors(curShipFwd, moveDir).dot(up);
+          const turnRate = Math.min(1, dt * 5.8);
+          curShipFwd.lerp(moveDir, turnRate);
+          this.reorthogonalizeTangent(curShipFwd, up);
+          steerRollTarget = THREE.MathUtils.clamp(-turnCross * 0.16, -0.14, 0.14);
+          yokeTarget = THREE.MathUtils.clamp(turnCross * 0.85, -0.75, 0.75);
+        }
+        steerPitchTarget = THREE.MathUtils.clamp(
+          (wantUp ? -0.07 : wantDown ? 0.07 : 0) + inputLen * 0.045,
+          -0.12,
+          0.12,
+        );
+        forwardSpeedRatio = Math.min(1, vHoriz.length() / 18.0);
+
+        sh.vel.copy(vHoriz).addScaledVector(up, vRad);
+        sh.pos.addScaledVector(sh.vel, dt);
+
+        // Soft horizontal separation between ships so they never overlap awkwardly
+        for (const other of this.shipEntities.values()) {
+          if (other.id === sh.id) continue;
+          const sep = this._v5.copy(sh.pos).sub(other.pos);
+          if (Math.abs(sep.dot(up)) > 3.2) continue;
+          sep.addScaledVector(up, -sep.dot(up));
+          const dSq = sep.lengthSq();
+          const minSep = 6.2;
+          if (dSq < minSep * minSep && dSq > 1e-4) {
+            const d = Math.sqrt(dSq);
+            sep.multiplyScalar((minSep - d) / d);
+            sh.pos.add(sep);
+          }
+        }
+
+        // Clamp ship upright to curved planet sphere surface (no clipping underground!)
+        const newUp = this._v1.copy(sh.pos).normalize();
+        const newGroundR = getPlanetSurfaceRadius(newUp.x, newUp.y, newUp.z);
+        if (sh.pos.length() < newGroundR) {
+          sh.pos.copy(newUp).multiplyScalar(newGroundR);
+          const newVRad = sh.vel.dot(newUp);
+          if (newVRad < 0) {
+            if (newVRad < -6.5) {
+              this.audio.playLanding('wood', Math.abs(newVRad) * 0.75);
+            }
+            sh.vel.addScaledVector(newUp, -newVRad);
+          }
+        }
+        sh.isInSpace = sh.pos.length() - newGroundR >= SHIP_GRAVITY_MAX_ALT;
+        this.reorthogonalizeTangent(curShipFwd, newUp);
+        this.buildOrientationFromUpForward(sh.quat, newUp, curShipFwd);
+        sh.invQuat.copy(sh.quat).invert();
+
+        // Broadcast authoritative driver flight state at ~22 Hz
+        if (this.connected && nowMs - this.lastShipNetSendMs >= 45) {
+          this.lastShipNetSendMs = nowMs;
+          this.multiplayer.sendShipUpdate({
+            shipId: sh.id,
+            pos: { x: sh.pos.x, y: sh.pos.y, z: sh.pos.z },
+            quat: { x: sh.quat.x, y: sh.quat.y, z: sh.quat.z, w: sh.quat.w },
+            vel: { x: sh.vel.x, y: sh.vel.y, z: sh.vel.z },
+            thrustUp: sh.thrustUp,
+            thrustDown: sh.thrustDown,
+            isInSpace: sh.isInSpace,
+          });
+        }
+      } else {
+        // Remote / unmanned ship: smooth dead-reckoning interpolation
+        const alpha = 1 - Math.exp(-12 * dt);
+        sh.pos.lerp(sh.targetPos, alpha);
+        sh.quat.slerp(sh.targetQuat, alpha);
+        sh.invQuat.copy(sh.quat).invert();
+        forwardSpeedRatio = Math.min(1, sh.vel.length() / 18.0);
+      }
+
+      // Smooth visual hull banking & yoke turn animation
+      const bankK = 1 - Math.exp(-9 * dt);
+      sh.bankPitch = THREE.MathUtils.lerp(sh.bankPitch, steerPitchTarget, bankK);
+      sh.bankRoll = THREE.MathUtils.lerp(sh.bankRoll, steerRollTarget, bankK);
+      sh.yokeAngle = THREE.MathUtils.lerp(sh.yokeAngle, yokeTarget, bankK);
+      sh.model.hullVisualGroup.rotation.x = sh.bankPitch;
+      sh.model.hullVisualGroup.rotation.z = sh.bankRoll;
+      sh.model.yokeMesh.rotation.z = sh.yokeAngle;
+
+      // Update world-space transform
+      sh.model.group.position.copy(sh.pos);
+      sh.model.group.quaternion.copy(sh.quat);
+      sh.model.group.updateMatrixWorld(true);
+
+      // Thruster plumes (4 underside lift jets + 2 rear forward jets)
+      const upNow = this._v1.copy(sh.pos).normalize();
+      const gR = getPlanetSurfaceRadius(upNow.x, upNow.y, upNow.z);
+      const altNow = Math.max(0, sh.pos.length() - gR);
+      const airborne = altNow > 0.25;
+      const hoverScale = sh.thrustUp
+        ? 1.15 + Math.sin(this.totalElapsed * 38 + sh.id) * 0.22
+        : airborne && !sh.thrustDown
+          ? 0.42 + Math.sin(this.totalElapsed * 24 + sh.id) * 0.1
+          : 0;
+      for (const pl of sh.model.hoverPlumes) {
+        pl.visible = hoverScale > 0.05;
+        if (pl.visible) pl.scale.set(0.95, hoverScale, 0.95);
+      }
+      const rearScale = forwardSpeedRatio > 0.08
+        ? 0.35 + forwardSpeedRatio * 1.15 + Math.sin(this.totalElapsed * 42 + sh.id) * 0.14
+        : 0;
+      for (const pl of sh.model.rearPlumes) {
+        pl.visible = rearScale > 0.08;
+        if (pl.visible) pl.scale.set(0.9, rearScale, 0.9);
+      }
+
+      // World-space contact shadow decal right on the terrain below the ship
+      const shadowVisible = altNow < 72;
+      sh.model.groundShadow.visible = shadowVisible;
+      if (shadowVisible) {
+        const shMat = sh.model.groundShadow.material as THREE.MeshBasicMaterial;
+        shMat.opacity = Math.max(0, 0.62 - altNow * 0.0085);
+        sh.model.groundShadow.position.copy(upNow).multiplyScalar(gR + 0.08);
+        sh.model.groundShadow.quaternion.copy(sh.quat);
+        const sFactor = 1.0 + altNow * 0.015;
+        sh.model.groundShadow.scale.set(sFactor, 1, sFactor);
+      }
+
+      // Carry unseated local cat seamlessly along with the deck as it flies & turns!
+      if (
+        this.standingOnShipId === sh.id &&
+        !this.activeShipRide &&
+        !this.activeSeesawRide &&
+        !this.activeSwingRide &&
+        !this.activeSlideRide &&
+        !this.climbState
+      ) {
+        const deltaPosSq = sh.pos.distanceToSquared(sh.prevPos);
+        if (deltaPosSq > 1e-8 || sh.quat.angleTo(sh.prevQuat) > 1e-5) {
+          const deltaQ = this._q1.multiplyQuaternions(sh.quat, sh.invPrevQuat);
+          this._v2.copy(this.playerPos).sub(sh.prevPos).applyQuaternion(deltaQ).add(sh.pos);
+          this.playerPos.copy(this._v2);
+          this.playerForward.applyQuaternion(deltaQ);
+          this.camForwardBasis.applyQuaternion(deltaQ);
+          this.playerUp.copy(this.playerPos).normalize();
+          this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+          this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
+        }
+      }
+    }
+  }
+
+  private stepActiveSlide(delta: number): void {
+    const ride = this.activeSlideRide;
+    if (!ride || !this.localRig) return;
+    const tower = this.slideTowerEntities.find((t) => t.id === ride.towerId);
+    if (!tower) {
+      this.activeSlideRide = null;
+      return;
+    }
+    const slide = tower.model.slides[ride.slideIdx];
+    const tCur = THREE.MathUtils.clamp(ride.distAlong / slide.length, 0, 1);
+    const tangentLocal = this._v1;
+    slide.curve.getTangentAt(tCur, tangentLocal).normalize();
+
+    // Balanced brisk gravity physics (identical force & speed formula on BOTH curved & straight slides!)
+    const slopeDrop = Math.max(0.08, -tangentLocal.y);
+    const accel = Math.max(2.2, slopeDrop * 19.5 - ride.speed * 0.42);
+    ride.speed = Math.min(18.5, Math.max(3.2, ride.speed + accel * delta));
+    ride.distAlong += ride.speed * delta;
+
+    if (ride.distAlong >= slide.length) {
+      // Smooth landing off the bottom exit of the slide!
+      const exitLocal = this._v2;
+      slide.curve.getPointAt(1, exitLocal);
+      const exitWorld = exitLocal.applyQuaternion(tower.quat).add(tower.basePos);
+      const exitDir = this._v3.copy(tangentLocal).applyQuaternion(tower.quat).normalize();
+      this.playerPos.copy(exitWorld);
+      this.playerUp.copy(this.playerPos).normalize();
+      const gR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+      this.playerPos.copy(this.playerUp).multiplyScalar(Math.max(gR, this.playerPos.length()));
+      this.reorthogonalizeTangent(exitDir, this.playerUp);
+      this.playerForward.copy(exitDir);
+      this.playerVel.copy(exitDir).multiplyScalar(Math.min(7.5, ride.speed * 0.48));
+      this.isGrounded = true;
+      this.activeSlideRide = null;
+      this.localRig.animState.landSquash = 0.35;
+      this.audio.playLanding('grass', 5.0);
+      this.emitHudSnapshot(true);
+      return;
+    }
+
+    const tNext = THREE.MathUtils.clamp(ride.distAlong / slide.length, 0, 1);
+    const ptLocal = this._v2;
+    slide.curve.getPointAt(tNext, ptLocal);
+    slide.curve.getTangentAt(tNext, tangentLocal).normalize();
+
+    const rightLocal = this._v3.crossVectors(this._worldUpConst, tangentLocal);
+    if (rightLocal.lengthSq() < 1e-4) rightLocal.set(1, 0, 0);
+    rightLocal.normalize();
+    const upLocal = this._v4.crossVectors(tangentLocal, rightLocal).normalize();
+
+    // Seat cat nicely inside the bottom surface of the fiberglass U-channel trough
+    ptLocal.addScaledVector(upLocal, 0.14);
+
+    const worldPos = ptLocal.applyQuaternion(tower.quat).add(tower.basePos);
+    const worldForward = tangentLocal.applyQuaternion(tower.quat).normalize();
+    const worldUp = upLocal.applyQuaternion(tower.quat).normalize();
+
+    this.playerPos.copy(worldPos);
+    this.playerUp.copy(this.playerPos).normalize();
+    this.playerForward.copy(worldForward);
+    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    this.playerVel.copy(worldForward).multiplyScalar(ride.speed);
+    this.isGrounded = false;
+    this.currentSurface = 'wood';
+
+    this.buildOrientationFromUpForward(this._q1, worldUp, worldForward);
+    this.localRig.root.position.copy(this.playerPos);
+    this.localRig.root.quaternion.copy(this._q1);
+
+    const gR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+    const alt = Math.max(0, this.playerPos.length() - gR);
+    const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+    shMat.opacity = Math.max(0.14, 0.66 - alt * 0.03);
+    this.localRig.contactShadow.position.y = -alt + 0.05;
+
+    updateCatAnimation(this.localRig, {
+      delta,
+      elapsed: this.totalElapsed,
+      horizontalSpeed: ride.speed,
+      verticalVel: 0,
+      isGrounded: true,
+      isRunning: false,
+      isRagdoll: false,
+      isSliding: true,
+      emote: this.currentEmote,
+      emoteTimeLeft: this.emoteTimeLeft,
+      targetPitchSlope: 0,
+      targetRollSlope: 0,
+    });
+  }
+
+  private updateProximityPrompt(): void {
+    // Update Playground proximity prompts even if holding an item (so players can play freely)
+    let bestSeesaw: { id: number; side: 'A' | 'B' } | null = null;
+    let bestSeesawDist = 5.4;
+    if (!this.activeSeesawRide && !this.activeSwingRide && !this.activeSlideRide && !this.climbState && !this.isRagdoll) {
+      for (const ss of this.seesawEntities.values()) {
+        const dA = this.playerPos.distanceTo(ss.sideAWorld);
+        const hasEmptyA = ss.state.seatsA.some((s) => s === null);
+        if (hasEmptyA && dA < bestSeesawDist) {
+          bestSeesawDist = dA;
+          bestSeesaw = { id: ss.id, side: 'A' };
+        }
+        const dB = this.playerPos.distanceTo(ss.sideBWorld);
+        const hasEmptyB = ss.state.seatsB.some((s) => s === null);
+        if (hasEmptyB && dB < bestSeesawDist) {
+          bestSeesawDist = dB;
+          bestSeesaw = { id: ss.id, side: 'B' };
+        }
+      }
+    }
+    this.nearbySeesaw = bestSeesaw;
+
+    let bestSwing: { id: number; availableLevels: Array<0 | 1 | 2> } | null = null;
+    let bestSwingDist = 11.5;
+    if (!this.activeSeesawRide && !this.activeSwingRide && !this.activeSlideRide && !this.climbState && !this.isRagdoll) {
+      for (const sw of this.swingEntities.values()) {
+        const d = this.playerPos.distanceTo(sw.basePos);
+        if (d < bestSwingDist) {
+          const availableLevels: Array<0 | 1 | 2> = [];
+          for (const lvl of [0, 1, 2] as const) {
+            const slice = sw.state.seats.slice(lvl * 3, lvl * 3 + 3);
+            if (slice.some((seat) => seat === null)) {
+              availableLevels.push(lvl);
+            }
+          }
+          if (availableLevels.length > 0) {
+            bestSwingDist = d;
+            bestSwing = { id: sw.id, availableLevels };
+          }
+        }
+      }
+    }
+    this.nearbySwing = bestSwing;
+
+    let bestSlide: { towerId: number; slideIdx: 0 | 1; kind: 'curved' | 'straight' } | null = null;
+    let bestSlideDist = 3.6;
+    if (!this.activeSeesawRide && !this.activeSwingRide && !this.activeSlideRide && !this.climbState && !this.isRagdoll) {
+      for (const st of this.slideTowerEntities) {
+        for (const slideIdx of [0, 1] as const) {
+          const d = this.playerPos.distanceTo(st.slideEntryWorld[slideIdx]);
+          if (d < bestSlideDist) {
+            bestSlideDist = d;
+            bestSlide = {
+              towerId: st.id,
+              slideIdx,
+              kind: st.model.slides[slideIdx].kind,
+            };
+          }
+        }
+      }
+    }
+    this.nearbySlide = bestSlide;
+
+    // Check nearby open-top dark-pink hover-ships (STRICT seat exclusivity: only empty seats!)
+    let bestShip: { id: number; closestPassengerSeat: number | null; driverAvailable: boolean } | null = null;
+    let bestShipDist = 9.2;
+    if (
+      !this.activeShipRide &&
+      !this.activeSeesawRide &&
+      !this.activeSwingRide &&
+      !this.activeSlideRide &&
+      !this.climbState &&
+      !this.isRagdoll
+    ) {
+      const seatWorld = this._v5;
+      for (const sh of this.shipEntities.values()) {
+        const dShip = this.playerPos.distanceTo(sh.pos);
+        if (dShip > bestShipDist) continue;
+
+        let closestPassengerSeat: number | null = null;
+        let closestPassDist = Infinity;
+        for (let i = 0; i < 6; i++) {
+          if (sh.seats[i] !== null) continue; // Seat occupied — NEVER selectable!
+          seatWorld
+            .set(SHIP_SEAT_LOCAL_COORDS[i].x, SHIP_SEAT_LOCAL_COORDS[i].y, SHIP_SEAT_LOCAL_COORDS[i].z)
+            .applyQuaternion(sh.quat)
+            .add(sh.pos);
+          const ds = this.playerPos.distanceTo(seatWorld);
+          if (ds < closestPassDist) {
+            closestPassDist = ds;
+            closestPassengerSeat = i;
+          }
+        }
+        const driverAvailable = sh.seats[6] === null;
+        // If ALL 7 seats are taken, NO button appears at all!
+        if (closestPassengerSeat === null && !driverAvailable) continue;
+
+        bestShipDist = dShip;
+        bestShip = { id: sh.id, closestPassengerSeat, driverAvailable };
+      }
+    }
+    this.nearbyShip = bestShip;
+
+    if (
+      this.heldItem ||
+      this.climbState ||
+      this.isRagdoll ||
+      this.activeShipRide ||
+      this.activeSeesawRide ||
+      this.activeSwingRide ||
+      this.activeSlideRide
+    ) {
+      this.interactPrompt = null;
+      return;
+    }
+
+    let bestPrompt: InteractPrompt | null = null;
+    let bestDist = Infinity;
+    const now = Date.now() + this.serverTimeOffsetMs;
+
+    // 1. Check nearby persistent dropped items on ground
+    for (const [id, ent] of this.droppedWorldItems) {
+      const d = this.playerPos.distanceTo(ent.group.position);
+      if (d < 3.4 && d < bestDist) {
+        bestDist = d;
+        bestPrompt = {
+          kind: 'dropped_item',
+          label: 'Recoger',
+          itemName: ent.data.itemType === 'potato' ? 'Papa' : FRUIT_NAMES[ent.data.fruitKind || 'peach'],
+          targetId: id,
+        };
+      }
+    }
+
+    // 2. Check nearby ripe potato plants (dormant in deep winter)
+    if (this.lastTelemetry.potatoesActive) {
+      for (const pp of this.potatoPlants) {
+        if (pp.readyAtMs > now) continue;
+        const dot = this.playerUp.dot(pp.dir);
+        if (dot < 0.996) continue;
+        const arc = Math.acos(Math.min(1, dot)) * PLANET_RADIUS;
+        if (arc < 3.5 && arc < bestDist) {
+          bestDist = arc;
+          bestPrompt = {
+            kind: 'potato_plant',
+            label: 'Recoger',
+            itemName: 'Papa',
+            targetId: pp.id,
+          };
+        }
+      }
+    }
+
+    // 3. Check nearby fruit-bearing trees
+    for (const tr of this.treeColliders) {
+      if (tr.fruitReadyAtMs > now) continue;
+      const dot = this.playerUp.dot(tr.dir);
+      if (dot < 0.995) continue;
+      const arc = Math.acos(Math.min(1, dot)) * PLANET_RADIUS;
+      if (arc < tr.trunkRadius + 4.4 && arc < bestDist) {
+        bestDist = arc;
+        bestPrompt = {
+          kind: 'tree_fruit',
+          label: 'Quitar',
+          itemName: FRUIT_NAMES[tr.fruitKind],
+          targetId: tr.id,
+        };
+      }
+    }
+
+    this.interactPrompt = bestPrompt;
+  }
+
+  private stepYarnBalls(delta: number): void {
+    const localColR = this.localRig ? this.localRig.collider.bodyRadius : 0.45;
+    for (const yb of this.yarnEntities.values()) {
+      const up = this._v1.copy(yb.pos).normalize();
+
+      // Local cat pushes yarn ball using real mesh radius
+      const diff = this._v2.copy(yb.pos).sub(this.playerPos);
+      const minSep = yb.radius + localColR + 0.12;
+      if (diff.lengthSq() < minSep * minSep && diff.lengthSq() > 1e-4) {
+        const dist = Math.sqrt(diff.lengthSq());
+        const pushDir = diff.multiplyScalar(1 / dist);
+        // Remove radial push so ball rolls along planet surface
+        pushDir.addScaledVector(up, -pushDir.dot(up)).normalize();
+        const impulse = Math.max(3.5, this.playerVel.length() * 1.15);
+        yb.vel.addScaledVector(pushDir, impulse * 0.42);
+        yb.pos.addScaledVector(pushDir, (minSep - dist) * 0.55);
+        yb.dirtyTimer = 0.25;
+      }
+
+      // Gravity + surface roll
+      let radVel = yb.vel.dot(up);
+      const tanVel = this._v3.copy(yb.vel).addScaledVector(up, -radVel);
+      radVel -= GRAVITY_ACCEL * delta;
+
+      // Apply subtle rolling friction
+      const dampFactor = Math.exp(-1.55 * delta);
+      tanVel.multiplyScalar(dampFactor);
+
+      yb.vel.copy(tanVel).addScaledVector(up, radVel);
+      yb.pos.addScaledVector(yb.vel, delta);
+
+      // Keep yarn ball resting flush on terrain or bouncing physically on trampolines!
+      up.copy(yb.pos).normalize();
+      const surfSample = this.sampleGroundAt(up, yb.pos.length());
+      const surfR = surfSample.radius + yb.radius;
+      if (yb.pos.length() <= surfR) {
+        yb.pos.copy(up).multiplyScalar(surfR);
+        if (surfSample.surface === 'trampoline' && Math.abs(radVel) > 1.2) {
+          radVel = Math.max(7.2, Math.abs(radVel) * 0.88);
+          yb.vel.copy(tanVel).addScaledVector(up, radVel);
+          yb.dirtyTimer = 0.25;
+          for (const tr of this.trampolineColliders) {
+            if (up.dot(tr.dir) >= 0.996) {
+              tr.deflection = Math.min(0.26, tr.deflection + 0.09);
+              tr.deflectionVel = Math.max(tr.deflectionVel, 0.7);
+              break;
+            }
+          }
+        } else {
+          radVel = 0;
+          yb.vel.copy(tanVel);
+        }
+      }
+
+      // Realistic rolling rotation axis = up x tangentVelocity
+      const speed = tanVel.length();
+      if (speed > 0.05) {
+        const rollAxis = this._v4.crossVectors(up, tanVel).normalize();
+        const rollAngle = (speed * delta) / yb.radius;
+        this._q1.setFromAxisAngle(rollAxis, rollAngle);
+        yb.quat.premultiply(this._q1).normalize();
+      }
+
+      yb.mesh.position.copy(yb.pos);
+      yb.mesh.quaternion.copy(yb.quat);
+
+      const gR = surfR - yb.radius;
+      yb.shadow.position.copy(up).multiplyScalar(gR + 0.05);
+      yb.shadow.quaternion.setFromUnitVectors(this._worldUpConst, up);
+
+      // Broadcast pushed yarn ball to all players in the single server
+      if (yb.dirtyTimer > 0) {
+        yb.dirtyTimer -= delta;
+        if (yb.dirtyTimer <= 0 || speed > 0.4) {
+          this.multiplayer.sendYarnPush(
+            yb.id,
+            { x: yb.pos.x, y: yb.pos.y, z: yb.pos.z },
+            { x: yb.vel.x, y: yb.vel.y, z: yb.vel.z },
+            { x: yb.quat.x, y: yb.quat.y, z: yb.quat.z, w: yb.quat.w },
+          );
+        }
+      }
+    }
+  }
+
+  private stepRemotePlayers(delta: number): void {
+    const nowPerf = performance.now();
+    for (const rp of this.remotePlayers.values()) {
+      // Smooth dead-reckoning capped at 180ms projected cleanly onto the curved planet sphere
+      const dtSinceMsg = Math.min(0.18, (nowPerf - rp.lastServerTime) / 1000);
+      const predicted = this._v1.copy(rp.targetPos).addScaledVector(rp.vel, dtSinceMsg * 0.72);
+      const snapDist = rp.currentPos.distanceTo(rp.targetPos);
+
+      if (snapDist > 12) {
+        // Snap instantly after teleport / reconnect so players never drift slowly across planet
+        rp.currentPos.copy(rp.targetPos);
+        rp.currentQuat.copy(rp.targetQuat);
+      } else {
+        const lerpAlpha = 1 - Math.exp(-16 * delta);
+        rp.currentPos.lerp(predicted, lerpAlpha);
+        rp.currentQuat.slerp(rp.targetQuat, lerpAlpha);
+      }
+
+      // Lock remote players riding in any hover-ship cleanly onto their exact seat anchor!
+      let seatedInShipAnchor: THREE.Object3D | null = null;
+      for (const sh of this.shipEntities.values()) {
+        const sIdx = sh.seats.indexOf(rp.playerId);
+        if (sIdx !== -1) {
+          seatedInShipAnchor = sh.model.seatAnchors[sIdx];
+          break;
+        }
+      }
+
+      if (seatedInShipAnchor) {
+        seatedInShipAnchor.getWorldPosition(rp.currentPos);
+        seatedInShipAnchor.getWorldQuaternion(rp.currentQuat);
+        rp.isSitting = true;
+      } else {
+        const up = this._v2.copy(rp.currentPos).normalize();
+        const groundR = getPlanetSurfaceRadius(up.x, up.y, up.z);
+        if (!rp.isClimbingTree && !rp.isSitting && !rp.isSliding && rp.currentPos.length() < groundR) {
+          rp.currentPos.copy(up).multiplyScalar(groundR);
+        }
+      }
+
+      rp.rig.root.position.copy(rp.currentPos);
+      rp.rig.root.quaternion.copy(rp.currentQuat);
+
+      const up = this._v2.copy(rp.currentPos).normalize();
+      const groundR = getPlanetSurfaceRadius(up.x, up.y, up.z);
+      const alt = Math.max(0, rp.currentPos.length() - groundR);
+      const shMat = rp.rig.contactShadow.material as THREE.MeshBasicMaterial;
+      shMat.opacity = seatedInShipAnchor ? 0.2 : Math.max(0.14, 0.70 - alt * 0.05);
+      rp.rig.contactShadow.position.y = seatedInShipAnchor ? -0.34 : -alt + 0.05;
+
+      const radVel = rp.vel.dot(up);
+      if (rp.isClimbingTree) rp.climbPhase += delta * 12.5;
+
+      updateCatAnimation(rp.rig, {
+        delta,
+        elapsed: this.totalElapsed,
+        horizontalSpeed: rp.speed,
+        verticalVel: radVel,
+        isGrounded: rp.isGrounded || rp.isSitting || rp.isSliding,
+        isRunning: rp.isRunning,
+        isRagdoll: rp.isRagdoll,
+        isFainted: rp.isFainted,
+        isClimbingTree: rp.isClimbingTree,
+        isSitting: rp.isSitting,
+        isSliding: rp.isSliding,
+        climbPhase: rp.climbPhase,
+        climbDir: 1,
+        emote: rp.emote,
+        emoteTimeLeft: rp.emoteTimeLeft,
+        targetPitchSlope: rp.isClimbingTree ? -1.32 : 0,
+        targetRollSlope: 0,
+      });
+    }
+  }
+
+  private stepCamera(delta: number): void {
+    const up = this.playerUp;
+    const desiredDist = this.activeShipRide ? Math.max(this.camDist, 14.5) : this.camDist;
+    const horizDist = Math.cos(this.camPitch) * desiredDist;
+    const vertDist = Math.sin(this.camPitch) * desiredDist;
+
+    const targetCamPos = this._v1
+      .copy(this.playerPos)
+      .addScaledVector(up, vertDist + (this.activeShipRide ? 2.4 : 1.45))
+      .addScaledVector(this.camForwardBasis, -horizDist);
+
+    // Prevent camera from clipping below curved planet hills!
+    const camDir = this._v2.copy(targetCamPos).normalize();
+    const minCamR = getPlanetSurfaceRadius(camDir.x, camDir.y, camDir.z) + 1.15;
+    if (targetCamPos.length() < minCamR) {
+      targetCamPos.copy(camDir).multiplyScalar(minCamR);
+    }
+
+    const camAlpha = 1 - Math.exp(-13 * delta);
+    this.camCurrentPos.lerp(targetCamPos, camAlpha);
+
+    const lookTarget = this._v3
+      .copy(this.playerPos)
+      .addScaledVector(up, this.activeShipRide ? 1.6 : 1.35);
+    this.camLookTarget.lerp(lookTarget, 1 - Math.exp(-18 * delta));
+
+    // Smooth camera up vector aligned with spherical gravity so horizon ALWAYS feels level!
+    this.camera.up.lerp(up, 1 - Math.exp(-11 * delta)).normalize();
+    this.camera.position.copy(this.camCurrentPos);
+    this.camera.lookAt(this.camLookTarget);
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl.fenceSync) {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private readonly tick = (): void => {
+    if (this.disposed) return;
+
+    const delta = Math.min(0.05, this.clock.getDelta() || 0.016);
+    this.totalElapsed += delta;
+
+    // 1. Physics & character updates (playground & ships first so seat anchors and deck carrying are fresh!)
+    this.stepPlaygroundVisuals(delta);
+    this.stepShips(delta);
+    this.stepTrampolines(delta);
+    this.stepLocalPhysics(delta);
+    this.stepYarnBalls(delta);
+    this.stepRemotePlayers(delta);
+    this.stepCamera(delta);
+
+    // 2. Shared planet sky, heliocentric orbit, axial day/night, night-side Moon & 4 slow seasons
+    const worldElapsedSec = this.getSharedWorldElapsedSec();
+    this.lastTelemetry = this.sky.update(
+      worldElapsedSec,
+      this.playerPos,
+      this.playerUp,
+      this.scene,
+      delta,
+    );
+    this.updateSeasonalTerrainColors(this.lastTelemetry);
+    this.updateSeasonalTreesAndPotatoes(this.lastTelemetry);
+    this.updateSeasonalWeatherEffects(delta, this.lastTelemetry);
+
+    // 3. Ambient wind / winter rain / birds / crickets audio modulation
+    this.audio.updateAmbience(
+      this.totalElapsed,
+      this.lastTelemetry.sunAltitude,
+      this.lastTelemetry.cloudDensityAtSun,
+      this.lastTelemetry.rainFactor,
+      this.lastTelemetry.windFactor,
+    );
+
+    // 4. Real-time multiplayer sync (~30Hz while active, gentle heartbeat when idle)
+    const nowMs = performance.now();
+    const isRidingPlayground = Boolean(
+      this.activeSeesawRide || this.activeSwingRide || this.activeSlideRide || this.activeShipRide,
+    );
+    const isActiveMove = this.playerVel.lengthSq() > 0.04 || Boolean(this.climbState) || isRidingPlayground || !this.isGrounded;
+    const sendIntervalMs = isActiveMove ? 33 : 140;
+    if (this.connected && this.localRig && nowMs - this.lastNetSendMs >= sendIntervalMs) {
+      this.lastNetSendMs = nowMs;
+      const q = this.localRig.root.quaternion;
+      this.multiplayer.sendMove({
+        pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+        quat: { x: q.x, y: q.y, z: q.z, w: q.w },
+        vel: { x: this.playerVel.x, y: this.playerVel.y, z: this.playerVel.z },
+        speed: this.playerVel.length(),
+        isGrounded: this.isGrounded,
+        isRunning: this.isRunning,
+        isRagdoll: this.isRagdoll,
+        isClimbingTree: Boolean(this.climbState),
+        isFainted: this.faintTimeLeft > 0,
+        isSitting: Boolean(this.activeSeesawRide || this.activeSwingRide || this.activeShipRide),
+        isSliding: Boolean(this.activeSlideRide),
+        emote: this.currentEmote,
+        emoteTimeLeft: this.emoteTimeLeft,
+        surface: this.currentSurface,
+      });
+    }
+
+    // Periodic roster reconciliation (~6s) so every connected cat stays visible & count stays exact
+    if (this.connected && nowMs - this.lastPeriodicRosterMs > 6000) {
+      this.lastPeriodicRosterMs = nowMs;
+      this.multiplayer.requestRoster();
+    }
+
+    // Periodic regrowth & baby growth scale checks (~once per second)
+    const nowRealMs = Date.now() + this.serverTimeOffsetMs;
+    if (nowRealMs - this.lastGrowthCheckMs > 1000) {
+      this.lastGrowthCheckMs = nowRealMs;
+      for (const tr of this.treeColliders) {
+        const ready = tr.fruitReadyAtMs <= nowRealMs;
+        if (ready && !tr.fruitGroup.visible) {
+          tr.summerFruitGroup.visible = !this.lastTelemetry.useWinterCitrus;
+          tr.winterFruitGroup.visible = this.lastTelemetry.useWinterCitrus;
+        }
+      }
+      for (const pp of this.potatoPlants) {
+        if (!pp.tuberGroup.visible && pp.readyAtMs <= nowRealMs) pp.tuberGroup.visible = true;
+      }
+      if (this.localRig) {
+        this.localRig.animState.growthScale = computeCatGrowthScale(
+          this.localRig.dna.bornAt,
+          this.localRig.dna.isBabyStart,
+          nowRealMs,
+          this.selfStats.strength,
+        );
+      }
+      for (const rp of this.remotePlayers.values()) {
+        rp.rig.animState.growthScale = computeCatGrowthScale(
+          rp.rig.dna.bornAt,
+          rp.rig.dna.isBabyStart,
+          nowRealMs,
+          rp.stats?.strength || 0,
+        );
+      }
+    }
+
+    // Periodic stats sync to persistent server + local backup (~5s when changed)
+    if (this.statsDirty && nowMs - this.lastStatsSyncMs > 5000) {
+      this.lastStatsSyncMs = nowMs;
+      this.statsDirty = false;
+      saveStatsBackup(this.multiplayer.playerId, this.selfStats);
+      if (this.connected) {
+        this.multiplayer.syncStats(this.selfStats);
+      }
+    }
+
+    // Periodic local persistence & autosave timestamp refresh
+    if (nowMs - this.lastLocalSaveMs > 10000) {
+      this.lastLocalSaveMs = nowMs;
+      this.persistLocalRecord();
+    }
+    if (this.connected && nowMs - this.lastAutoSaveMs > 12000) {
+      this.lastAutoSaveMs = nowMs;
+      this.lastSavedAt = Date.now();
+    }
+
+    // Throttled HUD snapshot updates (every ~350ms so React never janks the 3D canvas)
+    if (nowMs - this.lastHudEmitMs > 350) {
+      this.emitHudSnapshot(false);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private emitHudSnapshot(force: boolean): void {
+    const now = performance.now();
+    if (!force && now - this.lastHudEmitMs < 200) return;
+    this.lastHudEmitMs = now;
+
+    const serverNow = Date.now() + this.serverTimeOffsetMs;
+    const growthScale = this.localRig ? this.localRig.animState.growthScale : 1.0;
+
+    let ridingSeesaw: PlaygroundUIState['ridingSeesaw'] = null;
+    if (this.activeSeesawRide) {
+      const ent = this.seesawEntities.get(this.activeSeesawRide.id);
+      if (ent) {
+        const countA = ent.state.seatsA.filter(Boolean).length;
+        const countB = ent.state.seatsB.filter(Boolean).length;
+        const myCount = this.activeSeesawRide.side === 'A' ? countA : countB;
+        const otherCount = this.activeSeesawRide.side === 'A' ? countB : countA;
+        let statusMessage: string | null = null;
+        if (myCount === 1 && otherCount === 0) {
+          statusMessage = 'Se necesitan al menos 2 jugadores para funcionar';
+        } else if (myCount === 2 && otherCount === 0) {
+          statusMessage = 'Se necesitan 2 jugadores en el otro extremo para funcionar';
+        } else if (myCount === 3 && otherCount === 0) {
+          statusMessage = 'Se necesitan 3 jugadores en el otro extremo para funcionar';
+        }
+        ridingSeesaw = {
+          id: this.activeSeesawRide.id,
+          side: this.activeSeesawRide.side,
+          seatIdx: this.activeSeesawRide.seatIdx,
+          countA,
+          countB,
+          statusMessage,
+          isBalanced: countA === countB && countA > 0,
+        };
+      }
+    }
+
+    let ridingShip: PlaygroundUIState['ridingShip'] = null;
+    if (this.activeShipRide) {
+      const ent = this.shipEntities.get(this.activeShipRide.id);
+      if (ent) {
+        const up = ent.pos.clone().normalize();
+        const gR = getPlanetSurfaceRadius(up.x, up.y, up.z);
+        const altitude = Math.max(0, Math.round(ent.pos.length() - gR));
+        ridingShip = {
+          id: this.activeShipRide.id,
+          seatIdx: this.activeShipRide.seatIdx,
+          isDriver: this.activeShipRide.isDriver,
+          altitude,
+          isInSpace: ent.isInSpace || altitude >= SHIP_GRAVITY_MAX_ALT,
+        };
+      }
+    }
+
+    const playgroundUI: PlaygroundUIState = {
+      ridingSeesaw,
+      ridingSwing: this.activeSwingRide ? { ...this.activeSwingRide } : null,
+      isSliding: Boolean(this.activeSlideRide),
+      nearbySeesaw: this.nearbySeesaw,
+      nearbySwing: this.nearbySwing,
+      nearbySlide: this.nearbySlide,
+      ridingShip,
+      nearbyShip: this.nearbyShip,
+    };
+
+    this.onHudUpdate({
+      connected: this.connected,
+      onlineCount: 1 + this.remotePlayers.size,
+      selfDNA: this.localRig ? this.localRig.dna : null,
+      needsGenderChoice: Boolean(this.localRig && !this.localRig.dna.genderSelected),
+      phaseLabel: this.lastTelemetry.phaseLabel,
+      cloudLabel: this.lastTelemetry.cloudLabel,
+      seasonLabel: this.lastTelemetry.seasonLabel,
+      isNight: this.lastTelemetry.isNight,
+      isRunning: this.isRunning,
+      isRagdoll: this.isRagdoll,
+      isClimbingTree: Boolean(this.climbState),
+      isFainted: this.faintTimeLeft > 0,
+      faintSecondsLeft: Math.ceil(this.faintTimeLeft),
+      soundEnabled: this.audio.isEnabled(),
+      surface: this.currentSurface,
+      ageText: this.localRig ? formatCatAgeSpanish(this.localRig.dna.bornAt, serverNow) : '1 seg',
+      lifeStageLabel: getCatLifeStageLabel(growthScale),
+      growthScale,
+      stats: { ...this.selfStats },
+      heldItem: this.heldItem,
+      interactPrompt: this.interactPrompt,
+      playgroundUI,
+      friends: this.friends,
+      nearbyPlayers: Array.from(this.remotePlayers.values()).map((rp) => ({
+        playerId: rp.playerId,
+        name: rp.rig.dna.name,
+        primaryColor: rp.rig.dna.colors.primary,
+      })),
+      chatMessages: this.chatMessages,
+      lastSavedAt: this.lastSavedAt,
+    });
+  }
+
+  // --- Public UI Controls ---
+  public toggleRun(): void {
+    this.audio.playClick();
+    this.isRunning = !this.isRunning;
+    this.emitHudSnapshot(true);
+  }
+
+  public triggerJump(): void {
+    this.audio.unlock();
+    if (this.activeSeesawRide) {
+      this.leaveSeesaw();
+      return;
+    }
+    if (this.activeSwingRide) {
+      this.leaveSwing();
+      return;
+    }
+    if (this.activeShipRide) return;
+    if (this.climbState || this.faintTimeLeft > 0 || this.activeSlideRide) return;
+    if ((this.isGrounded || this.coyoteTimeLeft > 0) && !this.isRagdoll) {
+      const radialSpeed = this.playerVel.dot(this.playerUp);
+      const adaptJumpBoost = 1 + Math.min(0.14, this.selfStats.staminaAdaptation * 0.0014);
+      const jumpImpulse =
+        10.6 *
+        (this.localRig ? 0.94 + 0.06 * this.localRig.dna.proportions.legLength : 1) *
+        adaptJumpBoost;
+      this.playerVel.addScaledVector(this.playerUp, jumpImpulse - radialSpeed);
+      this.isGrounded = false;
+      this.coyoteTimeLeft = 0;
+      const adaptJump = Math.min(1, this.selfStats.staminaAdaptation / 100);
+      this.selfStats.jumpsCount += 1;
+      this.selfStats.staminaAdaptation = Math.min(100, this.selfStats.staminaAdaptation + 0.08);
+      this.selfStats.energy = Math.max(0, this.selfStats.energy - 0.5 * (1 - adaptJump * 0.7));
+      this.statsDirty = true;
+      this.audio.playJump(false);
+    }
+  }
+
+  public sitNearestSeesaw(): void {
+    if (!this.nearbySeesaw || this.activeSeesawRide || this.activeSwingRide || this.activeSlideRide) return;
+    this.audio.unlock();
+    this.audio.playClick();
+    if (this.connected) {
+      this.multiplayer.sitSeesaw(this.nearbySeesaw.id, this.nearbySeesaw.side);
+      return;
+    }
+    const ent = this.seesawEntities.get(this.nearbySeesaw.id);
+    if (!ent) return;
+    const arr = this.nearbySeesaw.side === 'A' ? ent.state.seatsA : ent.state.seatsB;
+    const freeIdx = arr.findIndex((s) => s === null);
+    if (freeIdx === -1) return;
+    arr[freeIdx] = this.multiplayer.playerId;
+    this.handlePlaygroundSeatResult({
+      ok: true,
+      kind: 'seesaw',
+      id: ent.id,
+      side: this.nearbySeesaw.side,
+      seatIdx: freeIdx,
+    });
+  }
+
+  public leaveSeesaw(): void {
+    if (!this.activeSeesawRide) return;
+    this.audio.unlock();
+    const ent = this.seesawEntities.get(this.activeSeesawRide.id);
+    const side = this.activeSeesawRide.side;
+    const seatIdx = this.activeSeesawRide.seatIdx;
+    this.activeSeesawRide = null;
+    if (this.connected) {
+      this.multiplayer.leaveSeesaw();
+    } else if (ent) {
+      const arr = side === 'A' ? ent.state.seatsA : ent.state.seatsB;
+      if (arr[seatIdx] === this.multiplayer.playerId) arr[seatIdx] = null;
+    }
+    if (ent) {
+      const localExit = new THREE.Vector3(side === 'A' ? 3.5 : -3.5, 0.4, 2.2);
+      const worldExit = localExit.applyQuaternion(ent.quat).add(ent.basePos);
+      this.playerPos.copy(worldExit);
+      this.playerUp.copy(this.playerPos).normalize();
+      const gR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+      this.playerPos.copy(this.playerUp).multiplyScalar(gR);
+    }
+    this.playerVel.copy(this.playerUp).multiplyScalar(5.5);
+    this.isGrounded = false;
+    this.audio.playJump(false);
+    this.emitHudSnapshot(true);
+  }
+
+  public rockSeesaw(): void {
+    if (!this.activeSeesawRide) return;
+    this.audio.unlock();
+    this.audio.playClick();
+    if (this.connected) {
+      this.multiplayer.rockSeesaw();
+      return;
+    }
+    const ent = this.seesawEntities.get(this.activeSeesawRide.id);
+    if (ent) {
+      const sign = this.activeSeesawRide.side === 'A' ? 1 : -1;
+      ent.state.angle = Math.max(-0.275, Math.min(0.275, ent.state.angle + sign * 0.16));
+    }
+  }
+
+  public sitSwingLevel(level: 0 | 1 | 2): void {
+    if (!this.nearbySwing || this.activeSwingRide || this.activeSeesawRide || this.activeSlideRide) return;
+    this.audio.unlock();
+    this.audio.playClick();
+    if (this.connected) {
+      this.multiplayer.sitSwing(this.nearbySwing.id, level);
+      return;
+    }
+    const ent = this.swingEntities.get(this.nearbySwing.id);
+    if (!ent) return;
+    const base = level * 3;
+    let freeSeat = -1;
+    for (let i = 0; i < 3; i++) {
+      if (ent.state.seats[base + i] === null) {
+        freeSeat = i;
+        break;
+      }
+    }
+    if (freeSeat === -1) return;
+    ent.state.seats[base + freeSeat] = this.multiplayer.playerId;
+    this.handlePlaygroundSeatResult({
+      ok: true,
+      kind: 'swing',
+      id: ent.id,
+      level,
+      seatIdx: freeSeat,
+    });
+  }
+
+  public pumpSwing(): void {
+    if (!this.activeSwingRide) return;
+    this.audio.unlock();
+    this.audio.playClick();
+    // Instant local pendulum impulse so swinging feels buttery smooth & zero-latency!
+    const ent = this.swingEntities.get(this.activeSwingRide.id);
+    if (ent) {
+      const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
+      const curVel = ent.displayAngVels[gIdx];
+      const curAng = ent.displayAngles[gIdx];
+      const dir = Math.abs(curVel) > 0.08 ? Math.sign(curVel) : curAng <= 0 ? 1 : -1;
+      ent.displayAngVels[gIdx] = Math.max(-3.75, Math.min(3.75, curVel + dir * 0.82));
+    }
+    if (this.connected) {
+      this.multiplayer.pumpSwing();
+    }
+  }
+
+  public leaveSwing(): void {
+    if (!this.activeSwingRide) return;
+    this.audio.unlock();
+    const ride = this.activeSwingRide;
+    const ent = this.swingEntities.get(ride.id);
+    this.activeSwingRide = null;
+    if (this.connected) {
+      this.multiplayer.leaveSwing();
+    } else if (ent) {
+      const gIdx = ride.level * 3 + ride.seatIdx;
+      if (ent.state.seats[gIdx] === this.multiplayer.playerId) ent.state.seats[gIdx] = null;
+    }
+    if (ent) {
+      const localExit = new THREE.Vector3(0, 0.4, 4.2);
+      const worldExit = localExit.applyQuaternion(ent.quat).add(ent.basePos);
+      this.playerPos.copy(worldExit);
+      this.playerUp.copy(this.playerPos).normalize();
+      const gR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+      this.playerPos.copy(this.playerUp).multiplyScalar(gR);
+    }
+    this.playerVel.copy(this.playerUp).multiplyScalar(5.2);
+    this.isGrounded = false;
+    this.audio.playJump(false);
+    this.emitHudSnapshot(true);
+  }
+
+  public startSlide(): void {
+    if (!this.nearbySlide || this.activeSlideRide || this.activeSeesawRide || this.activeSwingRide || this.activeShipRide) return;
+    this.audio.unlock();
+    this.audio.playJump(false);
+    this.activeSlideRide = {
+      towerId: this.nearbySlide.towerId,
+      slideIdx: this.nearbySlide.slideIdx,
+      distAlong: 0.05,
+      speed: 3.6,
+    };
+    this.isRagdoll = false;
+    this.emitHudSnapshot(true);
+  }
+
+  public sitShipPassenger(): void {
+    if (
+      !this.nearbyShip ||
+      this.nearbyShip.closestPassengerSeat === null ||
+      this.activeShipRide ||
+      this.activeSeesawRide ||
+      this.activeSwingRide ||
+      this.activeSlideRide
+    ) {
+      return;
+    }
+    this.audio.unlock();
+    if (this.connected) {
+      this.multiplayer.sitShip(this.nearbyShip.id, this.nearbyShip.closestPassengerSeat);
+      return;
+    }
+    const ent = this.shipEntities.get(this.nearbyShip.id);
+    if (!ent) return;
+    ent.seats[this.nearbyShip.closestPassengerSeat] = this.multiplayer.playerId;
+    this.handleShipSeatResult({
+      ok: true,
+      shipId: ent.id,
+      seatIdx: this.nearbyShip.closestPassengerSeat,
+    });
+  }
+
+  public sitShipDriver(): void {
+    if (
+      !this.nearbyShip ||
+      !this.nearbyShip.driverAvailable ||
+      this.activeShipRide ||
+      this.activeSeesawRide ||
+      this.activeSwingRide ||
+      this.activeSlideRide
+    ) {
+      return;
+    }
+    this.audio.unlock();
+    if (this.connected) {
+      this.multiplayer.sitShip(this.nearbyShip.id, 6);
+      return;
+    }
+    const ent = this.shipEntities.get(this.nearbyShip.id);
+    if (!ent) return;
+    ent.seats[6] = this.multiplayer.playerId;
+    this.handleShipSeatResult({
+      ok: true,
+      shipId: ent.id,
+      seatIdx: 6,
+    });
+  }
+
+  public setShipThrustUp(active: boolean): void {
+    if (!this.activeShipRide?.isDriver) {
+      this.shipThrustUp = false;
+      return;
+    }
+    this.audio.unlock();
+    this.shipThrustUp = active;
+  }
+
+  public setShipThrustDown(active: boolean): void {
+    if (!this.activeShipRide?.isDriver) {
+      this.shipThrustDown = false;
+      return;
+    }
+    this.audio.unlock();
+    this.shipThrustDown = active;
+  }
+
+  public leaveShip(): void {
+    if (!this.activeShipRide) return;
+    this.audio.unlock();
+    const ride = this.activeShipRide;
+    const ent = this.shipEntities.get(ride.id);
+    this.activeShipRide = null;
+    this.shipThrustUp = false;
+    this.shipThrustDown = false;
+    this.multiplayer.leaveShip();
+
+    if (ent) {
+      ent.seats[ride.seatIdx] = null;
+      const up = ent.pos.clone().normalize();
+      const gR = getPlanetSurfaceRadius(up.x, up.y, up.z);
+      const alt = Math.max(0, ent.pos.length() - gR);
+
+      if (alt > 2.0) {
+        // High in air or out in space: step safely onto the ship's open deck!
+        const seat = SHIP_SEAT_LOCAL_COORDS[ride.seatIdx];
+        const standX = seat.x === 0 ? 0.55 : seat.x * 0.72;
+        const standZ = Math.max(-SHIP_HULL_HALF_L + 0.65, seat.z - 0.55);
+        const standWorld = new THREE.Vector3(standX, SHIP_DECK_Y + 0.08, standZ)
+          .applyQuaternion(ent.quat)
+          .add(ent.pos);
+        this.playerPos.copy(standWorld);
+        this.standingOnShipId = ent.id;
+        this.playerVel.copy(ent.vel);
+        this.isGrounded = true;
+      } else {
+        // Landed: step cleanly off to the side of the hull flush with ground
+        const side = ride.seatIdx % 2 === 0 ? -1 : 1;
+        const exitWorld = new THREE.Vector3(side * (SHIP_HULL_HALF_W + 1.25), 0.1, 0)
+          .applyQuaternion(ent.quat)
+          .add(ent.pos);
+        this.playerPos.copy(exitWorld);
+        this.playerUp.copy(this.playerPos).normalize();
+        const egR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+        this.playerPos.copy(this.playerUp).multiplyScalar(egR);
+        this.playerVel.set(0, 0, 0);
+        this.standingOnShipId = null;
+        this.isGrounded = true;
+      }
+      this.playerUp.copy(this.playerPos).normalize();
+    }
+
+    this.audio.playJump(false);
+    this.emitHudSnapshot(true);
+  }
+
+  public triggerScratch(): void {
+    if (!this.localRig || this.climbState || this.isRagdoll || this.faintTimeLeft > 0 || this.activeSeesawRide || this.activeSwingRide || this.activeSlideRide || this.activeShipRide) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastScratchLocalMs < 540) return;
+    this.lastScratchLocalMs = nowMs;
+    this.audio.unlock();
+
+    const dna = this.localRig.dna;
+    this.localRig.animState.scratchTimer = this.localRig.animState.scratchDuration;
+    this.localRig.animState.angryTimer = 1.9;
+    this.localRig.animState.meowMouthTimer = 0.45;
+    updateCatChatBubble(this.localRig, '¡Fsss!', 1300);
+
+    // Subtle realistic forward lunge impulse during claw swipe
+    this.playerVel.addScaledVector(this.playerForward, 3.6);
+    if (this.isGrounded) {
+      this.playerVel.addScaledVector(this.playerUp, 1.4);
+      this.isGrounded = false;
+    }
+
+    this.audio.playAngryMeow(dna.voice, 1.0, dna.gender ?? 'female', dna.patternSeed, true);
+    this.multiplayer.sendScratch({
+      x: this.playerForward.x,
+      y: this.playerForward.y,
+      z: this.playerForward.z,
+    });
+  }
+
+  public triggerInteract(): void {
+    if (!this.localRig || !this.interactPrompt || this.heldItem || this.climbState) return;
+    this.audio.unlock();
+    const p = this.interactPrompt;
+
+    if (p.kind === 'tree_fruit') {
+      const treeIdx = this.treeColliders.findIndex((t) => t.id === p.targetId);
+      if (treeIdx === -1) return;
+      const tr = this.treeColliders[treeIdx];
+      const approachDir = this._v1.copy(this.playerUp).addScaledVector(tr.dir, -this.playerUp.dot(tr.dir));
+      if (approachDir.lengthSq() < 1e-6) approachDir.set(1, 0, 0);
+      approachDir.normalize();
+      const trunkInwardDir = approachDir.clone().negate();
+      this.climbState = {
+        phase: 'approach',
+        treeIdx,
+        approachDir,
+        trunkInwardDir,
+        progress: 0,
+        climbPhase: 0,
+        timer: 0,
+        pluckedSent: false,
+      };
+      this.activeTrampolineIdx = null;
+      this.interactPrompt = null;
+      this.audio.playClick();
+      this.emitHudSnapshot(true);
+    } else if (p.kind === 'potato_plant') {
+      const pp = this.potatoPlants.find((x) => x.id === p.targetId);
+      if (!pp) return;
+      pp.tuberGroup.visible = false;
+      if (!this.connected) {
+        pp.readyAtMs = Date.now() + 150_000;
+      }
+      this.biteAnimTimer = 0.45;
+      this.heldItem = { itemType: 'potato' };
+      setCatHeldItem(this.localRig, this.heldItem);
+      if (this.connected) {
+        this.multiplayer.pickPotato(pp.id);
+      }
+      this.persistLocalRecord();
+      this.audio.playClick();
+      this.onToast('¡Recogiste una papa! Puedes comerla o soltarla.');
+      this.interactPrompt = null;
+      this.emitHudSnapshot(true);
+    } else if (p.kind === 'dropped_item') {
+      const itemId = String(p.targetId);
+      const ent = this.droppedWorldItems.get(itemId);
+      if (!ent) return;
+      this.biteAnimTimer = 0.42;
+      this.heldItem = { itemType: ent.data.itemType, fruitKind: ent.data.fruitKind };
+      setCatHeldItem(this.localRig, this.heldItem);
+      if (this.connected) {
+        this.multiplayer.pickupDroppedItem(itemId);
+      } else {
+        this.handleItemRemoved(itemId);
+      }
+      this.persistLocalRecord();
+      this.audio.playClick();
+      this.interactPrompt = null;
+      this.emitHudSnapshot(true);
+    }
+  }
+
+  public eatHeldItem(): void {
+    if (!this.localRig || !this.heldItem) return;
+    this.audio.unlock();
+    const isPotato = this.heldItem.itemType === 'potato';
+    const label = isPotato ? 'papa' : FRUIT_NAMES[this.heldItem.fruitKind || 'peach'].toLowerCase();
+    this.biteAnimTimer = 0.55;
+    this.heldItem = null;
+    setCatHeldItem(this.localRig, null);
+    if (this.connected) {
+      this.multiplayer.eatItem();
+    } else {
+      this.selfStats.energy = Math.min(100, Number((this.selfStats.energy + (isPotato ? 34 : 20)).toFixed(2)));
+      this.selfStats.strength = Number((this.selfStats.strength + (isPotato ? 1.5 : 0.6)).toFixed(2));
+      this.statsDirty = true;
+    }
+    this.persistLocalRecord();
+    this.audio.playUniqueMeow(
+      this.localRig.dna.voice,
+      0.55,
+      this.localRig.dna.gender ?? 'female',
+      this.localRig.dna.patternSeed,
+    );
+    updateCatChatBubble(this.localRig, '¡Ñam!', 2200);
+    this.onToast(
+      isPotato
+        ? `Comiste una ${label}: +34 energía y +1.5 fuerza.`
+        : `Comiste ${label}: +20 energía y +0.6 fuerza.`,
+    );
+    this.emitHudSnapshot(true);
+  }
+
+  public dropHeldItem(): void {
+    if (!this.localRig || !this.heldItem) return;
+    this.audio.unlock();
+    const item = this.heldItem;
+    const dropPos = this.playerPos.clone().addScaledVector(this.playerForward, 1.05);
+    const dir = dropPos.clone().normalize();
+    this.heldItem = null;
+    setCatHeldItem(this.localRig, null);
+    if (this.connected) {
+      this.multiplayer.dropItem({ x: dropPos.x, y: dropPos.y, z: dropPos.z });
+    } else {
+      this.spawnDroppedWorldItem({
+        id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        itemType: item.itemType,
+        fruitKind: item.fruitKind,
+        pos: { x: dropPos.x, y: dropPos.y, z: dropPos.z },
+        dir: { x: dir.x, y: dir.y, z: dir.z },
+        droppedBy: this.multiplayer.playerId,
+        droppedAt: Date.now(),
+      });
+    }
+    this.persistLocalRecord();
+    this.audio.playClick();
+    this.onToast('Lo dejaste en el suelo. Quedará ahí hasta que alguien lo recoja.');
+    this.emitHudSnapshot(true);
+  }
+
+  public triggerMeow(): void {
+    if (!this.localRig) return;
+    const dna = this.localRig.dna;
+    this.audio.playUniqueMeow(dna.voice, 1.0, dna.gender ?? 'female', dna.patternSeed);
+    triggerCatMeowAnimation(this.localRig, dna.voice.durationSec);
+    updateCatChatBubble(this.localRig, '¡Miau!', 2400);
+    this.multiplayer.sendMeow({ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z });
+  }
+
+  public triggerEmote(emote: EmoteType): void {
+    this.audio.playClick();
+    if (this.isRagdoll) this.isRagdoll = false;
+    this.currentEmote = emote;
+    this.emoteTimeLeft = emote === 'sleep' ? 8.0 : 3.2;
+    if (emote === 'purr' && this.localRig) {
+      const dna = this.localRig.dna;
+      this.audio.playUniqueMeow(dna.voice, 0.72, dna.gender ?? 'female', dna.patternSeed);
+      triggerCatMeowAnimation(this.localRig, dna.voice.durationSec * 0.9);
+      updateCatChatBubble(this.localRig, 'Purrr…', 2600);
+    }
+    this.emitHudSnapshot(true);
+  }
+
+  public toggleRagdoll(): void {
+    this.audio.playClick();
+    this.isRagdoll = !this.isRagdoll;
+    if (this.isRagdoll) {
+      this.audio.playLanding(this.currentSurface, 8.5);
+    }
+    this.emitHudSnapshot(true);
+  }
+
+  public toggleSound(): void {
+    this.audio.setEnabled(!this.audio.isEnabled());
+    this.emitHudSnapshot(true);
+  }
+
+  public zoomCamera(deltaDist: number): void {
+    this.audio.playClick();
+    this.camDist = Math.max(4.5, Math.min(24, this.camDist + deltaDist));
+  }
+
+  public sendChat(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    this.audio.playClick();
+    if (this.connected) {
+      this.multiplayer.sendChat(clean);
+      return;
+    }
+    const localMsg: ChatMessage = {
+      id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      playerId: this.multiplayer.playerId,
+      author: this.localRig?.dna.name ?? 'Mi gato',
+      color: this.localRig?.dna.colors.primary ?? '#d8a48f',
+      text: clean.slice(0, 140),
+      timestamp: Date.now(),
+    };
+    this.handleChatMessage(localMsg);
+  }
+
+  public addFriend(playerId: string): void {
+    this.audio.playClick();
+    const rp = this.remotePlayers.get(playerId);
+    if (rp && !this.friends.some((f) => f.playerId === playerId)) {
+      this.friends = this.mergeFriendLists(this.friends, [
+        {
+          playerId: rp.playerId,
+          name: rp.rig.dna.name,
+          primaryColor: rp.rig.dna.colors.primary,
+          addedAt: Date.now(),
+        },
+      ]);
+      saveFriendsBackup(this.multiplayer.playerId, this.friends);
+      this.emitHudSnapshot(true);
+    }
+    this.multiplayer.addFriend(playerId);
+    this.onToast('Amigo guardado en tu lista.');
+  }
+
+  public refreshOnlinePlayers(): void {
+    if (this.connected) {
+      this.lastPeriodicRosterMs = performance.now();
+      this.multiplayer.requestRoster();
+    }
+  }
+
+  public teleportToPlayer(targetId: string): void {
+    this.audio.unlock();
+    this.audio.playClick();
+    const rp = this.remotePlayers.get(targetId);
+    if (rp) {
+      this.applyTeleportNextTo(rp.targetPos, rp.rig.dna.name);
+      return;
+    }
+    if (this.connected) {
+      this.multiplayer.teleportToPlayer(targetId);
+    } else {
+      this.onToast('Conectando al servidor…');
+    }
+  }
+
+  private handleTeleportTarget(payload: { targetId: string; name: string; pos: Vec3Tuple }): void {
+    const dest = new THREE.Vector3(payload.pos.x, payload.pos.y, payload.pos.z);
+    if (dest.lengthSq() < 1) return;
+    this.applyTeleportNextTo(dest, payload.name);
+  }
+
+  private applyTeleportNextTo(targetPos: THREE.Vector3, targetName: string): void {
+    if (!this.localRig) return;
+    if (this.activeSeesawRide) {
+      this.activeSeesawRide = null;
+      this.multiplayer.leaveSeesaw();
+    }
+    if (this.activeSwingRide) {
+      this.activeSwingRide = null;
+      this.multiplayer.leaveSwing();
+    }
+    if (this.activeShipRide) {
+      this.activeShipRide = null;
+      this.shipThrustUp = false;
+      this.shipThrustDown = false;
+      this.multiplayer.leaveShip();
+    }
+    this.standingOnShipId = null;
+    this.activeSlideRide = null;
+    this.climbState = null;
+    this.activeTrampolineIdx = null;
+    this.isRagdoll = false;
+    this.ragdollRecoverTimer = 0;
+
+    const targetUp = targetPos.clone().normalize();
+    // Pick a clean tangent direction ~2.8 units away from target cat so we never overlap inside them
+    let sideDir = new THREE.Vector3().subVectors(this.playerPos, targetPos);
+    sideDir.addScaledVector(targetUp, -sideDir.dot(targetUp));
+    if (sideDir.lengthSq() < 0.01) {
+      sideDir = new THREE.Vector3(1, 0, 0);
+      if (Math.abs(targetUp.x) > 0.85) sideDir.set(0, 0, 1);
+      sideDir.addScaledVector(targetUp, -sideDir.dot(targetUp));
+    }
+    sideDir.normalize();
+
+    const destPos = targetPos.clone().addScaledVector(sideDir, 2.8);
+    const destUp = destPos.clone().normalize();
+    const ground = this.sampleGroundAt(destUp, targetPos.length() + 1.0);
+    destPos.copy(destUp).multiplyScalar(Math.max(ground.radius, targetPos.length()));
+
+    this.playerPos.copy(destPos);
+    this.playerUp.copy(destUp);
+    this.playerVel.set(0, 0, 0);
+    this.isGrounded = true;
+    this.currentSurface = ground.surface;
+    this.prevRadialForClimb = destPos.length();
+
+    // Face the other cat gracefully
+    this.playerForward.subVectors(targetPos, destPos);
+    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+    this.camForwardBasis.copy(this.playerForward);
+
+    // Snap rig & camera immediately so arrival looks crisp
+    this.buildOrientationFromUpForward(this._q1, this.playerUp, this.playerForward);
+    this.localRig.root.position.copy(this.playerPos);
+    this.localRig.root.quaternion.copy(this._q1);
+    this.camCurrentPos
+      .copy(this.playerPos)
+      .addScaledVector(this.playerUp, 4.2)
+      .addScaledVector(this.camForwardBasis, -this.camDist);
+    this.camLookTarget.copy(this.playerPos).addScaledVector(this.playerUp, 1.3);
+
+    // Broadcast arrival immediately to everyone on the server
+    if (this.connected) {
+      const q = this.localRig.root.quaternion;
+      this.multiplayer.sendMove({
+        pos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+        quat: { x: q.x, y: q.y, z: q.z, w: q.w },
+        vel: { x: 0, y: 0, z: 0 },
+        speed: 0,
+        isGrounded: true,
+        isRunning: this.isRunning,
+        isRagdoll: false,
+        isClimbingTree: false,
+        isFainted: this.faintTimeLeft > 0,
+        emote: null,
+        emoteTimeLeft: 0,
+        surface: this.currentSurface,
+      });
+    }
+
+    this.onToast(`Llegaste donde ${targetName}.`);
+    this.emitHudSnapshot(true);
+  }
+
+  public setJoystick(x: number, y: number): void {
+    this.joystickX = x;
+    this.joystickY = y;
+  }
+
+  public selectGender(gender: CatGender): void {
+    if (!this.localRig || this.localRig.dna.genderSelected) return;
+    this.audio.unlock();
+    this.audio.playClick();
+    const updatedDna: CatDNA = {
+      ...this.localRig.dna,
+      gender,
+      genderSelected: true,
+    };
+    this.handlePlayerGenderUpdated(this.multiplayer.playerId, updatedDna);
+    this.audio.playUniqueMeow(updatedDna.voice, 1.0, gender, updatedDna.patternSeed);
+    if (this.localRig) {
+      triggerCatMeowAnimation(this.localRig, updatedDna.voice.durationSec);
+    }
+    if (this.connected) {
+      this.multiplayer.selectGender(gender);
+    } else {
+      this.localGenderChosenOffline = true;
+    }
+    this.persistLocalRecord();
+    this.onToast(
+      gender === 'male'
+        ? `${updatedDna.name} ahora es Macho. Guardado permanentemente.`
+        : `${updatedDna.name} ahora es Hembra. Guardado permanentemente.`,
+    );
+  }
+
+  public previewOwnMeow(): void {
+    if (this.localRig) {
+      const dna = this.localRig.dna;
+      this.audio.playUniqueMeow(dna.voice, 1.0, dna.gender ?? 'female', dna.patternSeed);
+      triggerCatMeowAnimation(this.localRig, dna.voice.durationSec);
+    }
+  }
+
+  public renameSelf(rawName: string): boolean {
+    if (!this.localRig) return false;
+    const clean = rawName
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 18);
+    if (!clean) {
+      this.onToast('Escribe un nombre válido para tu gato.');
+      return false;
+    }
+    this.audio.unlock();
+    this.audio.playClick();
+    this.handlePlayerRenamed(this.multiplayer.playerId, clean);
+    if (this.connected) {
+      this.multiplayer.rename(clean);
+    } else {
+      this.localRenamedOffline = true;
+    }
+    this.persistLocalRecord();
+    this.onToast(`Nombre guardado: ${clean}`);
+    return true;
+  }
+
+  // --- Event Listeners ---
+  private readonly handleResize = (): void => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    this.audio.unlock();
+    this.keys.add(e.code);
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!this.activeShipRide?.isDriver) {
+        this.triggerJump();
+      }
+    } else if (e.code === 'KeyR') {
+      this.toggleRagdoll();
+    } else if (e.code === 'KeyM') {
+      this.triggerMeow();
+    } else if (e.code === 'KeyE') {
+      this.triggerInteract();
+    } else if (e.code === 'KeyF') {
+      this.triggerScratch();
+    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (!this.isRunning) {
+        this.isRunning = true;
+        this.emitHudSnapshot(true);
+      }
+    }
+  };
+
+  private readonly handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.keys.clear();
+    this.shipThrustUp = false;
+    this.shipThrustDown = false;
+  };
+
+  private readonly handlePointerDown = (e: PointerEvent): void => {
+    this.audio.unlock();
+    this.isDraggingCamera = true;
+    this.dragLastX = e.clientX;
+    this.dragLastY = e.clientY;
+  };
+
+  private readonly handlePointerMove = (e: PointerEvent): void => {
+    if (!this.isDraggingCamera) return;
+    const dx = e.clientX - this.dragLastX;
+    const dy = e.clientY - this.dragLastY;
+    this.dragLastX = e.clientX;
+    this.dragLastY = e.clientY;
+
+    // Rotate camera orbit around local spherical up normal (gimbal-lock free everywhere on planet!)
+    this._q1.setFromAxisAngle(this.playerUp, -dx * 0.0085);
+    this.camForwardBasis.applyQuaternion(this._q1);
+    this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
+
+    this.camPitch = Math.max(0.08, Math.min(1.25, this.camPitch + dy * 0.0072));
+  };
+
+  private readonly handlePointerUp = (): void => {
+    this.isDraggingCamera = false;
+  };
+
+  private readonly handleWheel = (e: WheelEvent): void => {
+    this.camDist = Math.max(4.5, Math.min(24, this.camDist + e.deltaY * 0.01));
+  };
+
+  private readonly handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private readonly handleBeforeUnload = (): void => {
+    this.persistLocalRecord();
+    if (!this.localRig || !this.connected) return;
+    const q = this.localRig.root.quaternion;
+    this.multiplayer.sendSaveBeacon(
+      { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+      { x: q.x, y: q.y, z: q.z, w: q.w },
+      this.selfStats,
+      this.friends,
+    );
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') {
+      this.handleBeforeUnload();
+    }
+  };
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    dom.addEventListener('wheel', this.handleWheel, { passive: true });
+    dom.addEventListener('webglcontextlost', this.handleContextLost);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+
+    const dom = this.renderer.domElement;
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('wheel', this.handleWheel);
+    dom.removeEventListener('webglcontextlost', this.handleContextLost);
+
+    this.multiplayer.disconnect();
+    this.audio.dispose();
+
+    for (const sh of this.shipEntities.values()) {
+      sh.model.dispose();
+    }
+    this.shipEntities.clear();
+    if (this.shipMetalPbr) {
+      this.shipMetalPbr.map.dispose();
+      this.shipMetalPbr.bumpMap.dispose();
+      this.shipMetalPbr.roughnessMap.dispose();
+      this.shipMetalPbr = null;
+    }
+    if (this.shipDeckPbr) {
+      this.shipDeckPbr.map.dispose();
+      this.shipDeckPbr.bumpMap.dispose();
+      this.shipDeckPbr.roughnessMap.dispose();
+      this.shipDeckPbr = null;
+    }
+
+    if (this.localRig) disposeCatRig(this.localRig);
+    for (const rp of this.remotePlayers.values()) disposeCatRig(rp.rig);
+    this.contactShadowTex.dispose();
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}
