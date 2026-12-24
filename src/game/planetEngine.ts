@@ -30,6 +30,7 @@ import {
   PLANET2_CENTER,
   PLANET2_GRAVITY_ACCEL,
   PLANET2_RADIUS,
+  PLANET2_SHIP_GRAVITY_ACCEL,
   PLANET2_SHIP_GRAVITY_MAX_ALT,
   PLANET_RADIUS,
   SHIP_DECK_Y,
@@ -399,6 +400,7 @@ const DEFAULT_STATS: CatStats = {
   energy: 100,
   strength: 10,
   staminaAdaptation: 0,
+  solisAdaptation: 0,
   resistance: 0,
   hp: 100,
   fightsCount: 0,
@@ -477,6 +479,7 @@ export class PlanetGameEngine {
   private lastTerrainRain = -1;
   // Second giant planet "Solis" (3× radius, warmer climate, closer to Sun, 2-month orbit)
   private readonly planet2Center = new THREE.Vector3(PLANET2_CENTER.x, PLANET2_CENTER.y, PLANET2_CENTER.z);
+  private readonly _zeroVec = new THREE.Vector3(0, 0, 0);
   private activePlanet: 'main' | 'ember' = 'main';
   private planet2Group: THREE.Group | null = null;
   private planet2CloudMat: THREE.ShaderMaterial | null = null;
@@ -774,6 +777,7 @@ export class PlanetGameEngine {
         energy: Number.isFinite(cStats.energy) ? Math.max(0, Math.min(100, cStats.energy)) : 100,
         strength: Math.max(cStats.strength || 10, Number(backupStats?.strength || 10)),
         staminaAdaptation: Math.max(cStats.staminaAdaptation || 0, Number(backupStats?.staminaAdaptation || 0)),
+        solisAdaptation: Math.max(cStats.solisAdaptation || 0, Number(backupStats?.solisAdaptation || 0)),
         resistance: Math.max(cStats.resistance || 0, Number(backupStats?.resistance || 0)),
         distanceRunM: Math.max(cStats.distanceRunM || 0, Number(backupStats?.distanceRunM || 0)),
         jumpsCount: Math.max(cStats.jumpsCount || 0, Math.floor(Number(backupStats?.jumpsCount || 0))),
@@ -986,10 +990,40 @@ export class PlanetGameEngine {
   }
 
   // --- Dual-Planet Helpers (Planeta Gatuno <-> Solis) ---
-  private detectActivePlanet(worldPos: THREE.Vector3): 'main' | 'ember' {
+  private detectActivePlanet(worldPos: THREE.Vector3, currentPlanet?: 'main' | 'ember'): 'main' | 'ember' {
     const mainAlt = worldPos.length() - PLANET_RADIUS;
     const p2Alt = worldPos.distanceTo(this.planet2Center) - PLANET2_RADIUS;
-    return p2Alt < mainAlt && p2Alt < 420 ? 'ember' : 'main';
+    // Small hysteresis prevents flickering when cruising near the boundary in space
+    const threshold = currentPlanet === 'ember' ? 460 : 420;
+    return p2Alt < mainAlt && p2Alt < threshold ? 'ember' : 'main';
+  }
+
+  private syncActivePlanet(showToast: boolean): void {
+    const prev = this.activePlanet;
+    const next = this.detectActivePlanet(this.playerPos, prev);
+    if (prev !== next) {
+      this.activePlanet = next;
+      const center = next === 'ember' ? this.planet2Center : this._zeroVec;
+      this.activeTrampolineIdx = null;
+      this.coyoteTimeLeft = 0;
+      this.lastContactWasTrampoline = false;
+      this.prevRadialForClimb = this.playerPos.distanceTo(center);
+      const prevUp = this._v4.copy(this.playerUp);
+      this.playerUp.copy(this.playerPos).sub(center).normalize();
+      this._q1.setFromUnitVectors(prevUp, this.playerUp);
+      this.playerForward.applyQuaternion(this._q1);
+      this.camForwardBasis.applyQuaternion(this._q1);
+      this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+      this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
+      if (showToast) {
+        if (next === 'ember') {
+          this.onToast('Llegaste a Solis: gravedad 3× y calor intenso.');
+        } else {
+          this.onToast('Regresaste a Planeta Gatuno.');
+        }
+        this.emitHudSnapshot(true);
+      }
+    }
   }
 
   private getActiveCenter(out: THREE.Vector3): THREE.Vector3 {
@@ -2350,6 +2384,7 @@ export class PlanetGameEngine {
       energy: Number.isFinite(sRaw.energy) ? Math.max(0, Math.min(100, sRaw.energy)) : 100,
       strength: Math.max(sRaw.strength || 10, Number(bStats?.strength || 10)),
       staminaAdaptation: Math.max(sRaw.staminaAdaptation || 0, Number(bStats?.staminaAdaptation || 0)),
+      solisAdaptation: Math.max(sRaw.solisAdaptation || 0, Number(bStats?.solisAdaptation || 0)),
       resistance: Math.max(sRaw.resistance || 0, Number(bStats?.resistance || 0)),
       distanceRunM: Math.max(sRaw.distanceRunM || 0, Number(bStats?.distanceRunM || 0)),
       jumpsCount: Math.max(sRaw.jumpsCount || 0, Math.floor(Number(bStats?.jumpsCount || 0))),
@@ -2359,6 +2394,7 @@ export class PlanetGameEngine {
     const statsNeedPush =
       mergedStats.strength > (sRaw.strength || 10) ||
       mergedStats.staminaAdaptation > (sRaw.staminaAdaptation || 0) ||
+      (mergedStats.solisAdaptation || 0) > (sRaw.solisAdaptation || 0) ||
       mergedStats.distanceRunM > (sRaw.distanceRunM || 0) ||
       mergedStats.jumpsCount > (sRaw.jumpsCount || 0) ||
       mergedStats.hillClimbM > (sRaw.hillClimbM || 0);
@@ -2725,6 +2761,7 @@ export class PlanetGameEngine {
       energy: Number.isFinite(stats.energy) ? Math.max(0, Math.min(100, stats.energy)) : prev.energy,
       strength: Math.max(prev.strength, stats.strength ?? DEFAULT_STATS.strength),
       staminaAdaptation: Math.max(prev.staminaAdaptation, stats.staminaAdaptation ?? 0),
+      solisAdaptation: Math.max(prev.solisAdaptation ?? 0, stats.solisAdaptation ?? 0),
       resistance: Math.max(prev.resistance ?? 0, stats.resistance ?? 0),
       distanceRunM: Math.max(prev.distanceRunM, stats.distanceRunM ?? 0),
       jumpsCount: Math.max(prev.jumpsCount, stats.jumpsCount ?? 0),
@@ -3306,10 +3343,8 @@ export class PlanetGameEngine {
         : getSurfaceTypeAt(dir.x, dir.y, dir.z);
     let onSlideDeck = false;
     let shipId: number | undefined;
-    if (this.activePlanet === 'ember') {
-      return { radius: bestR, surface: bestSurface };
-    }
 
+    if (this.activePlanet === 'main') {
     // Check trampolines (solid top surface — prevent walking underneath or clipping through legs)
     for (const tr of this.trampolineColliders) {
       const dot = dir.dot(tr.dir);
@@ -3384,18 +3419,23 @@ export class PlanetGameEngine {
         }
       }
     }
+    } // end Planeta Gatuno-only colliders
 
-    // Check solid open-top hover-ship walkable decks (parked OR flying anywhere, even in space!)
+    // Check solid open-top hover-ship walkable decks (parked OR flying anywhere, on both planets & in space!)
     if (this.shipEntities.size > 0) {
+      const pCenter = this.activePlanet === 'ember' ? this.planet2Center : this._zeroVec;
       const rayPt = this._v5;
       const deckW = this._v3;
       const shipDir = this._v4;
       for (const sh of this.shipEntities.values()) {
-        shipDir.copy(sh.pos).normalize();
+        shipDir.copy(sh.pos).sub(pCenter);
+        const shipDist = shipDir.length();
+        if (shipDist < 1e-3 || Math.abs(shipDist - actorRadialHeight) > 8.0) continue;
+        shipDir.multiplyScalar(1 / shipDist);
         if (dir.dot(shipDir) < 0.94) continue;
         // Project onto ship deck radius along dir
-        const deckOriginR = sh.pos.length() + SHIP_DECK_Y;
-        rayPt.copy(dir).multiplyScalar(Math.max(actorRadialHeight, deckOriginR));
+        const deckOriginR = shipDist + SHIP_DECK_Y;
+        rayPt.copy(dir).multiplyScalar(Math.max(actorRadialHeight, deckOriginR)).add(pCenter);
         rayPt.sub(sh.pos).applyQuaternion(sh.invQuat);
         if (
           Math.abs(rayPt.x) <= SHIP_HULL_HALF_W - 0.14 &&
@@ -3403,7 +3443,7 @@ export class PlanetGameEngine {
           actorRadialHeight >= deckOriginR - 0.38
         ) {
           deckW.set(rayPt.x, SHIP_DECK_Y, rayPt.z).applyQuaternion(sh.quat).add(sh.pos);
-          const deckR = deckW.length();
+          const deckR = deckW.distanceTo(pCenter);
           if (deckR > bestR && actorRadialHeight >= deckR - 0.34) {
             bestR = deckR;
             bestSurface = 'wood';
@@ -3748,7 +3788,9 @@ export class PlanetGameEngine {
         if (anchor) {
           anchor.getWorldPosition(this.playerPos);
           anchor.getWorldQuaternion(this._q1);
-          this.playerUp.copy(ent.pos).normalize();
+          const shPlanet = this.detectActivePlanet(ent.pos, this.activePlanet);
+          const shCenter = shPlanet === 'ember' ? this.planet2Center : this._zeroVec;
+          this.playerUp.copy(ent.pos).sub(shCenter).normalize();
           this.playerForward.set(0, 0, 1).applyQuaternion(this._q1);
           this.reorthogonalizeTangent(this.playerForward, this.playerUp);
           this.playerVel.copy(ent.vel);
@@ -3799,8 +3841,8 @@ export class PlanetGameEngine {
     const blockedMovement = this.isRagdoll || this.faintTimeLeft > 0;
 
     // 1. Update active planet gravity center & local up normal via parallel transport
-    this.activePlanet = this.detectActivePlanet(this.playerPos);
-    const activeCenter = this.getActiveCenter(this._v5);
+    this.syncActivePlanet(true);
+    const activeCenter = this.activePlanet === 'ember' ? this.planet2Center : this._zeroVec;
     const prevUp = this._v4.copy(this.playerUp);
     this.playerUp.copy(this.playerPos).sub(activeCenter).normalize();
     this._q1.setFromUnitVectors(prevUp, this.playerUp);
@@ -3855,11 +3897,19 @@ export class PlanetGameEngine {
     const wantsRun = this.isRunning && !this.exhaustedFromRun && this.selfStats.energy > 0.5;
     // On Solis dark-earth areas: running is faster & floatier, walking is slightly slower.
     // On dry yellowed grass patches: normal ground movement (almost no dust/float!).
+    // Adaptation on Solis starts at 0% for everyone: at >= 1/3 (33.3%) adapted, running
+    // gains a subtle minimum speed boost (+4%) scaling smoothly up to +14% at 100%!
     const isOnSolis = this.activePlanet === 'ember';
+    const solisAdaptRaw = Math.min(100, Math.max(0, this.selfStats.solisAdaptation ?? 0));
+    const solisAdapt = solisAdaptRaw / 100;
+    const solisSpeedBonus =
+      solisAdaptRaw >= 33.3
+        ? 0.04 + ((solisAdaptRaw - 33.3) / 66.7) * 0.10
+        : 0;
     const solisDryGrass = isOnSolis ? getPlanet2DryGrassFactor(this.playerUp.x, this.playerUp.y, this.playerUp.z) : 1.0;
     const solisDustBoost = isOnSolis ? Math.max(0, 1.0 - THREE.MathUtils.smoothstep(solisDryGrass, 0.38, 0.62)) : 0;
     const baseMax = wantsRun
-      ? 14.0 * (1.0 + solisDustBoost * 0.38)
+      ? 14.0 * (1.0 + solisDustBoost * 0.38) * (1.0 + solisSpeedBonus)
       : 7.4 * (1.0 - solisDustBoost * 0.16);
     const maxSpeed = baseMax * (0.88 + 0.12 * this.localRig.dna.proportions.scale) * (1 + strBonus * 0.55);
     const targetSpeed = inputLen > 0.01 && !blockedMovement ? maxSpeed * Math.min(1, inputLen) : 0;
@@ -3926,18 +3976,20 @@ export class PlanetGameEngine {
     }
 
     // Recompute radial unit direction & distance relative to active planet center
-    const pCenterAfter = this.getActiveCenter(this._v5);
+    // (Use planet2Center / _zeroVec directly — NEVER _v5, because sampleGroundAt overwrites _v5!)
+    this.syncActivePlanet(true);
+    const pCenterAfter = this.activePlanet === 'ember' ? this.planet2Center : this._zeroVec;
     this.playerUp.copy(this.playerPos).sub(pCenterAfter).normalize();
     const curRadius = this.playerPos.distanceTo(pCenterAfter);
 
-    // 4. Physical trampoline entry, stabilization & endless auto-bounce
+    // 4. Physical trampoline entry, stabilization & endless auto-bounce (Planeta Gatuno only)
     const hasMoveInput = inputLen > 0.05 && !blockedMovement;
-    if (blockedMovement) {
+    if (blockedMovement || this.activePlanet !== 'main') {
       this.activeTrampolineIdx = null;
     }
 
     // Detect entering a trampoline perimeter and smoothly stepping up onto its top mat
-    if (this.activeTrampolineIdx === null && !blockedMovement) {
+    if (this.activePlanet === 'main' && this.activeTrampolineIdx === null && !blockedMovement) {
       for (let i = 0; i < this.trampolineColliders.length; i++) {
         const tr = this.trampolineColliders[i];
         const dot = this.playerUp.dot(tr.dir);
@@ -3970,7 +4022,7 @@ export class PlanetGameEngine {
     }
 
     // Stabilize cat right above its active trampoline so it bounces non-stop until moved away
-    if (this.activeTrampolineIdx !== null) {
+    if (this.activePlanet === 'main' && this.activeTrampolineIdx !== null) {
       const tr = this.trampolineColliders[this.activeTrampolineIdx];
       const dot = this.playerUp.dot(tr.dir);
       const arc = Math.acos(Math.min(1, Math.max(-1, dot))) * PLANET_RADIUS;
@@ -3997,14 +4049,14 @@ export class PlanetGameEngine {
     }
 
     // 5. Ground, trampoline mat & elevated platform collision
-    const curRadiusPost = this.playerPos.length();
+    const curRadiusPost = this.playerPos.distanceTo(pCenterAfter);
     const sample = this.sampleGroundAt(this.playerUp, curRadiusPost);
     this.currentSurface = sample.surface;
     this.isOnSlideDeck = Boolean(sample.onSlideDeck);
     this.standingOnShipId = typeof sample.shipId === 'number' ? sample.shipId : null;
 
     if (curRadiusPost <= sample.radius) {
-      this.playerPos.copy(this.playerUp).multiplyScalar(sample.radius);
+      this.playerPos.copy(pCenterAfter).addScaledVector(this.playerUp, sample.radius);
 
       // Landing squash & surface-specific impact audio!
       if (!this.wasGroundedPrev && radialVel < -3.5) {
@@ -4012,7 +4064,7 @@ export class PlanetGameEngine {
         this.audio.playLanding(sample.surface, Math.abs(radialVel));
       }
 
-      if (sample.surface === 'trampoline' && !blockedMovement) {
+      if (this.activePlanet === 'main' && sample.surface === 'trampoline' && !blockedMovement) {
         // Find matching trampoline for elastic spring compression
         let hitIdx = this.activeTrampolineIdx;
         if (hitIdx === null) {
@@ -4041,7 +4093,7 @@ export class PlanetGameEngine {
         this.localRig.animState.landSquash = Math.max(this.localRig.animState.landSquash, 0.58);
         this.audio.playJump(true);
       } else {
-        if (sample.surface === 'trampoline') {
+        if (this.activePlanet === 'main' && sample.surface === 'trampoline') {
           // Ragdolled/fainted cat still compresses the mat softly when landing on top
           for (const tr of this.trampolineColliders) {
             if (this.playerUp.dot(tr.dir) >= 0.996 && Math.abs(radialVel) > 2.0) {
@@ -4055,7 +4107,7 @@ export class PlanetGameEngine {
         }
         radialVel = 0;
         this.isGrounded = true;
-        this.lastContactWasTrampoline = sample.surface === 'trampoline';
+        this.lastContactWasTrampoline = this.activePlanet === 'main' && sample.surface === 'trampoline';
       }
       this.playerVel.copy(tangentVel).addScaledVector(this.playerUp, radialVel);
     } else {
@@ -4063,7 +4115,8 @@ export class PlanetGameEngine {
       this.lastContactWasTrampoline = false;
     }
 
-    // 5. Mesh-derived collisions against Tree Trunks, Tower Pillars & Boulders
+    // 5. Mesh-derived collisions against Tree Trunks, Tower Pillars & Boulders (Planeta Gatuno only)
+    if (this.activePlanet === 'main') {
     const curRNow = this.playerPos.length();
     // Trees
     for (const tr of this.treeColliders) {
@@ -4124,6 +4177,7 @@ export class PlanetGameEngine {
         }
       }
     }
+    } // end Planeta Gatuno terrain props collision
 
     // Soft elastic cat-to-cat body collision using BOTH cats' real mesh radii!
     for (const rp of this.remotePlayers.values()) {
@@ -4310,7 +4364,8 @@ export class PlanetGameEngine {
     }
 
     // Keep player position flush on active planet sphere direction
-    const pCenterFinal = this.getActiveCenter(this._v5);
+    // (Use planet2Center / _zeroVec directly — NEVER _v5, because sampleGroundAt overwrites _v5!)
+    const pCenterFinal = this.activePlanet === 'ember' ? this.planet2Center : this._zeroVec;
     this.playerUp.copy(this.playerPos).sub(pCenterFinal).normalize();
     const finalGround = this.sampleGroundAt(this.playerUp, this.playerPos.distanceTo(pCenterFinal));
     this.isOnSlideDeck = Boolean(finalGround.onSlideDeck);
@@ -4329,10 +4384,11 @@ export class PlanetGameEngine {
     const samplePawR = (ox: number, oz: number): number => {
       const pt = this._v3
         .copy(this.playerPos)
+        .sub(pCenterFinal)
         .addScaledVector(rightVec, ox)
         .addScaledVector(this.playerForward, oz)
         .normalize();
-      return this.sampleGroundAt(pt, this.playerPos.length() + 0.5).radius;
+      return this.sampleGroundAt(pt, this.playerPos.distanceTo(pCenterFinal) + 0.5).radius;
     };
 
     const rFront = (samplePawR(-pawHalfX, pawHalfZ) + samplePawR(pawHalfX, pawHalfZ)) * 0.5;
@@ -4349,7 +4405,7 @@ export class PlanetGameEngine {
     this.localRig.root.quaternion.copy(this._q1);
 
     // Contact shadow fades softly higher in the air
-    const altitude = Math.max(0, this.playerPos.length() - finalGround.radius);
+    const altitude = Math.max(0, this.playerPos.distanceTo(pCenterFinal) - finalGround.radius);
     const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
     shMat.opacity = Math.max(0.14, 0.72 - altitude * 0.06);
     this.localRig.contactShadow.position.y = -altitude + 0.05;
@@ -4360,10 +4416,14 @@ export class PlanetGameEngine {
     }
 
     const horSpeed = tangentVel.length();
-    // Strength NEVER decreases or resets! Energy drains temporarily while sprinting non-stop
-    // depending on stamina adaptation, and recovers slightly faster when stopped.
+    // Strength NEVER decreases or resets!
+    // On Solis (3× gravity & heat): arriving unadapted (0%) drains ENERGY (never strength!) faster
+    // when running, walking, and especially climbing hills; running/climbing slowly adapts up to 100%,
+    // reducing energy drain and raising athletic potential!
     const adaptNorm = Math.min(1, this.selfStats.staminaAdaptation / 100);
-    const curRForStats = this.playerPos.length();
+    const solisDrainFactor = isOnSolis ? 1.0 - solisAdapt * 0.62 : 0;
+    const solisPotentialMult = 1.0 + solisAdapt * 0.35;
+    const curRForStats = this.playerPos.distanceTo(pCenterFinal);
     if (this.isGrounded && horSpeed > 0.5 && !this.isRagdoll) {
       const stepDist = horSpeed * delta;
       this.selfStats.distanceRunM += stepDist;
@@ -4371,20 +4431,36 @@ export class PlanetGameEngine {
       if (climbGain > 0.002 && climbGain < 1.5 && this.currentSurface !== 'trampoline' && this.activeTrampolineIdx === null) {
         this.selfStats.hillClimbM += climbGain;
         this.selfStats.staminaAdaptation = Math.min(100, this.selfStats.staminaAdaptation + climbGain * 0.16);
-        this.selfStats.strength = Math.min(9999, this.selfStats.strength + climbGain * 0.015);
+        this.selfStats.strength = Math.min(9999, this.selfStats.strength + climbGain * 0.015 * solisPotentialMult);
+        if (isOnSolis) {
+          // Climbing hills on Solis drains EXTRA energy (NOT strength!) and slowly adapts the cat
+          const hillEnergyCost = climbGain * (6.8 * solisDrainFactor);
+          this.selfStats.energy = Math.max(0, this.selfStats.energy - hillEnergyCost);
+          this.selfStats.solisAdaptation = Math.min(100, (this.selfStats.solisAdaptation ?? 0) + climbGain * 0.24);
+        }
       }
       if (wantsRun) {
-        // Adapted cats spend very little energy while sprinting (4.2/s -> 0.67/s at 100% adaptation)
-        const drainRate = 4.2 * (1 - adaptNorm * 0.84);
-        this.selfStats.energy = Math.max(0, this.selfStats.energy - drainRate * delta);
+        const baseDrain = 4.2 * (1 - adaptNorm * 0.84);
+        const solisRunDrain = isOnSolis ? 7.2 * solisDrainFactor : 0;
+        this.selfStats.energy = Math.max(0, this.selfStats.energy - (baseDrain + solisRunDrain) * delta);
         this.selfStats.staminaAdaptation = Math.min(100, this.selfStats.staminaAdaptation + stepDist * 0.014);
+        if (isOnSolis) {
+          // Slowly adapt to Solis while running (~33% after ~1040m, 100% after ~3125m)
+          this.selfStats.solisAdaptation = Math.min(100, (this.selfStats.solisAdaptation ?? 0) + stepDist * 0.032);
+        }
+      } else if (isOnSolis) {
+        // Even walking in Solis's 3× gravity & heat gently drains energy until adapted
+        const walkSolisDrain = 1.6 * solisDrainFactor;
+        this.selfStats.energy = Math.max(0, this.selfStats.energy - walkSolisDrain * delta);
+        this.selfStats.solisAdaptation = Math.min(100, (this.selfStats.solisAdaptation ?? 0) + stepDist * 0.008);
       } else if (this.selfStats.energy < 100) {
         this.selfStats.energy = Math.min(100, this.selfStats.energy + 3.4 * delta);
       }
       this.statsDirty = true;
     } else if (this.selfStats.energy < 100) {
-      // Stopped / resting recovers slightly faster than max sprint drain (5.4/s vs 4.2/s; sleep 9.0/s)
-      const recoverRate = this.currentEmote === 'sleep' ? 9.0 : 5.4;
+      // Stopped / resting recovers energy (slightly slower in Solis heat until adapted)
+      const baseRecover = this.currentEmote === 'sleep' ? 9.0 : 5.4;
+      const recoverRate = isOnSolis ? baseRecover * (0.65 + 0.35 * solisAdapt) : baseRecover;
       this.selfStats.energy = Math.min(100, this.selfStats.energy + recoverRate * delta);
       this.statsDirty = true;
     }
@@ -4486,7 +4562,9 @@ export class PlanetGameEngine {
       let forwardSpeedRatio = 0;
 
       if (isLocallyDriven) {
-        const up = this._v1.copy(sh.pos).normalize();
+        const shipPlanet = this.detectActivePlanet(sh.pos);
+        const shipCenter = shipPlanet === 'ember' ? this.planet2Center : this._zeroVec;
+        const up = this._v1.copy(sh.pos).sub(shipCenter).normalize();
         const curShipFwd = this._v2.set(0, 0, 1).applyQuaternion(sh.quat);
         this.reorthogonalizeTangent(curShipFwd, up);
 
@@ -4516,9 +4594,8 @@ export class PlanetGameEngine {
         let vRad = sh.vel.dot(up);
         const vHoriz = this._v4.copy(sh.vel).addScaledVector(up, -vRad);
 
-        const shipPlanet = this.detectActivePlanet(sh.pos);
-        const shipCenter = shipPlanet === 'ember' ? this.planet2Center : this._v5.set(0, 0, 0);
         const shipGravMaxAlt = shipPlanet === 'ember' ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+        const shipGravAccel = shipPlanet === 'ember' ? PLANET2_SHIP_GRAVITY_ACCEL : SHIP_GRAVITY_ACCEL;
         const groundR =
           shipPlanet === 'ember'
             ? getPlanet2SurfaceRadius(up.x, up.y, up.z)
@@ -4535,7 +4612,9 @@ export class PlanetGameEngine {
         sh.isInSpace = inSpace;
 
         if (wantUp) {
-          vRad = Math.min(inSpace ? 56.0 : 32.0, vRad + (inSpace ? 48.0 : 38.0) * dt);
+          // On Solis (3× gravity), thrusters push harder so takeoff is still possible yet feels weighty
+          const upAccel = inSpace ? 48.0 : shipPlanet === 'ember' ? 66.0 : 38.0;
+          vRad = Math.min(inSpace ? 56.0 : 32.0, vRad + upAccel * dt);
         } else if (wantDown) {
           vRad = Math.max(inSpace ? -56.0 : -30.0, vRad - (inSpace ? 48.0 : 34.0) * dt);
         } else if (inSpace) {
@@ -4543,8 +4622,9 @@ export class PlanetGameEngine {
           vRad *= Math.exp(-4.2 * dt);
           if (Math.abs(vRad) < 0.03) vRad = 0;
         } else if (alt > 0.04 || vRad > 0.02) {
-          // Inside planet gravity: falls faster and faster until landing smoothly!
-          vRad = Math.max(-38.0, vRad - SHIP_GRAVITY_ACCEL * gravFactor * dt);
+          // Inside planet gravity: falls faster and faster (3× stronger on Solis!) until landing smoothly
+          const maxFall = shipPlanet === 'ember' ? -58.0 : -38.0;
+          vRad = Math.max(maxFall, vRad - shipGravAccel * gravFactor * dt);
         } else {
           vRad = 0;
         }
@@ -4591,7 +4671,7 @@ export class PlanetGameEngine {
 
         // Clamp ship upright to whichever planet sphere it's closest to (no clipping underground!)
         const nextShipPlanet = this.detectActivePlanet(sh.pos);
-        const nextCenter = nextShipPlanet === 'ember' ? this.planet2Center : this._v5.set(0, 0, 0);
+        const nextCenter = nextShipPlanet === 'ember' ? this.planet2Center : this._zeroVec;
         const newUp = this._v1.copy(sh.pos).sub(nextCenter).normalize();
         const newGroundR =
           nextShipPlanet === 'ember'
@@ -4649,10 +4729,15 @@ export class PlanetGameEngine {
       sh.model.group.quaternion.copy(sh.quat);
       sh.model.group.updateMatrixWorld(true);
 
-      // Thruster plumes (4 underside lift jets + 2 rear forward jets)
-      const upNow = this._v1.copy(sh.pos).normalize();
-      const gR = getPlanetSurfaceRadius(upNow.x, upNow.y, upNow.z);
-      const altNow = Math.max(0, sh.pos.length() - gR);
+      // Thruster plumes (4 underside lift jets + 2 rear forward jets) — relative to the ship's own planet!
+      const shPlanetNow = this.detectActivePlanet(sh.pos);
+      const shCenterNow = shPlanetNow === 'ember' ? this.planet2Center : this._zeroVec;
+      const upNow = this._v1.copy(sh.pos).sub(shCenterNow).normalize();
+      const gR =
+        shPlanetNow === 'ember'
+          ? getPlanet2SurfaceRadius(upNow.x, upNow.y, upNow.z)
+          : getPlanetSurfaceRadius(upNow.x, upNow.y, upNow.z);
+      const altNow = Math.max(0, sh.pos.distanceTo(shCenterNow) - gR);
       const airborne = altNow > 0.25;
       const hoverScale = sh.thrustUp
         ? 1.15 + Math.sin(this.totalElapsed * 38 + sh.id) * 0.22
@@ -4677,7 +4762,7 @@ export class PlanetGameEngine {
       if (shadowVisible) {
         const shMat = sh.model.groundShadow.material as THREE.MeshBasicMaterial;
         shMat.opacity = Math.max(0, 0.62 - altNow * 0.0085);
-        sh.model.groundShadow.position.copy(upNow).multiplyScalar(gR + 0.08);
+        sh.model.groundShadow.position.copy(shCenterNow).addScaledVector(upNow, gR + 0.08);
         sh.model.groundShadow.quaternion.copy(sh.quat);
         const sFactor = 1.0 + altNow * 0.015;
         sh.model.groundShadow.scale.set(sFactor, 1, sFactor);
@@ -4699,7 +4784,7 @@ export class PlanetGameEngine {
           this.playerPos.copy(this._v2);
           this.playerForward.applyQuaternion(deltaQ);
           this.camForwardBasis.applyQuaternion(deltaQ);
-          this.playerUp.copy(this.playerPos).normalize();
+          this.playerUp.copy(this.playerPos).sub(shCenterNow).normalize();
           this.reorthogonalizeTangent(this.playerForward, this.playerUp);
           this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
           // Prevent slipping through the open deck during rapid climb/descent unless jumping
@@ -4714,7 +4799,7 @@ export class PlanetGameEngine {
           ) {
             shipUpLocal.y = SHIP_DECK_Y;
             this.playerPos.copy(shipUpLocal).applyQuaternion(sh.quat).add(sh.pos);
-            this.playerUp.copy(this.playerPos).normalize();
+            this.playerUp.copy(this.playerPos).sub(shCenterNow).normalize();
           }
         }
       }
@@ -5276,7 +5361,7 @@ export class PlanetGameEngine {
 
     // 2. Shared planet sky, heliocentric orbit, axial day/night, night-side Moon & second giant planet Solis
     const worldElapsedSec = this.getSharedWorldElapsedSec();
-    this.activePlanet = this.detectActivePlanet(this.playerPos);
+    this.syncActivePlanet(true);
     this.lastTelemetry = this.sky.update(
       worldElapsedSec,
       this.playerPos,
@@ -5440,15 +5525,21 @@ export class PlanetGameEngine {
     if (this.activeShipRide) {
       const ent = this.shipEntities.get(this.activeShipRide.id);
       if (ent) {
-        const up = ent.pos.clone().normalize();
-        const gR = getPlanetSurfaceRadius(up.x, up.y, up.z);
-        const altitude = Math.max(0, Math.round(ent.pos.length() - gR));
+        const shPlanet = this.detectActivePlanet(ent.pos);
+        const shCenter = shPlanet === 'ember' ? this.planet2Center : this._zeroVec;
+        const up = this._v1.copy(ent.pos).sub(shCenter).normalize();
+        const gR =
+          shPlanet === 'ember'
+            ? getPlanet2SurfaceRadius(up.x, up.y, up.z)
+            : getPlanetSurfaceRadius(up.x, up.y, up.z);
+        const maxAlt = shPlanet === 'ember' ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+        const altitude = Math.max(0, Math.round(ent.pos.distanceTo(shCenter) - gR));
         ridingShip = {
           id: this.activeShipRide.id,
           seatIdx: this.activeShipRide.seatIdx,
           isDriver: this.activeShipRide.isDriver,
           altitude,
-          isInSpace: ent.isInSpace || altitude >= SHIP_GRAVITY_MAX_ALT,
+          isInSpace: ent.isInSpace || altitude >= maxAlt,
         };
       }
     }
@@ -5520,7 +5611,11 @@ export class PlanetGameEngine {
     if (this.climbState || this.faintTimeLeft > 0 || this.activeSlideRide) return;
     if ((this.isGrounded || this.coyoteTimeLeft > 0) && !this.isRagdoll) {
       const radialSpeed = this.playerVel.dot(this.playerUp);
-      const adaptJumpBoost = 1 + Math.min(0.14, this.selfStats.staminaAdaptation * 0.0014);
+      const isOnSolisJump = this.activePlanet === 'ember';
+      const solisAdaptJump = Math.min(1, Math.max(0, (this.selfStats.solisAdaptation ?? 0) / 100));
+      const adaptJumpBoost =
+        (1 + Math.min(0.14, this.selfStats.staminaAdaptation * 0.0014)) *
+        (isOnSolisJump ? 1 + solisAdaptJump * 0.28 : 1 + solisAdaptJump * 0.08);
       const jumpImpulse =
         10.6 *
         (this.localRig ? 0.94 + 0.06 * this.localRig.dna.proportions.legLength : 1) *
@@ -5539,7 +5634,11 @@ export class PlanetGameEngine {
       const adaptJump = Math.min(1, this.selfStats.staminaAdaptation / 100);
       this.selfStats.jumpsCount += 1;
       this.selfStats.staminaAdaptation = Math.min(100, this.selfStats.staminaAdaptation + 0.08);
-      this.selfStats.energy = Math.max(0, this.selfStats.energy - 0.5 * (1 - adaptJump * 0.7));
+      const solisJumpDrain = isOnSolisJump ? 3.4 * (1 - solisAdaptJump * 0.62) : 0;
+      if (isOnSolisJump) {
+        this.selfStats.solisAdaptation = Math.min(100, (this.selfStats.solisAdaptation ?? 0) + 0.12);
+      }
+      this.selfStats.energy = Math.max(0, this.selfStats.energy - (0.5 * (1 - adaptJump * 0.7) + solisJumpDrain));
       this.statsDirty = true;
       this.audio.playJump(false);
     }
@@ -5845,9 +5944,15 @@ export class PlanetGameEngine {
 
     if (ent) {
       ent.seats[ride.seatIdx] = null;
-      const up = ent.pos.clone().normalize();
-      const gR = getPlanetSurfaceRadius(up.x, up.y, up.z);
-      const alt = Math.max(0, ent.pos.length() - gR);
+      const shPlanet = this.detectActivePlanet(ent.pos, this.activePlanet);
+      const shCenter = shPlanet === 'ember' ? this.planet2Center : this._zeroVec;
+      this.activePlanet = shPlanet;
+      const up = this._v1.copy(ent.pos).sub(shCenter).normalize();
+      const gR =
+        shPlanet === 'ember'
+          ? getPlanet2SurfaceRadius(up.x, up.y, up.z)
+          : getPlanetSurfaceRadius(up.x, up.y, up.z);
+      const alt = Math.max(0, ent.pos.distanceTo(shCenter) - gR);
 
       if (alt > 2.0) {
         // High in air or out in space: step safely onto the ship's open deck!
@@ -5862,23 +5967,38 @@ export class PlanetGameEngine {
         this.playerVel.copy(ent.vel);
         this.isGrounded = true;
       } else {
-        // Landed: step cleanly off to the side of the hull flush with ground
+        // Landed: step cleanly off to the side of the hull flush with THIS planet's terrain (zero bounce/jump!)
         const side = ride.seatIdx % 2 === 0 ? -1 : 1;
         const exitWorld = new THREE.Vector3(side * (SHIP_HULL_HALF_W + 1.25), 0.1, 0)
           .applyQuaternion(ent.quat)
           .add(ent.pos);
         this.playerPos.copy(exitWorld);
-        this.playerUp.copy(this.playerPos).normalize();
-        const egR = getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
-        this.playerPos.copy(this.playerUp).multiplyScalar(egR);
+        this.playerUp.copy(this.playerPos).sub(shCenter).normalize();
+        const egR =
+          shPlanet === 'ember'
+            ? getPlanet2SurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z)
+            : getPlanetSurfaceRadius(this.playerUp.x, this.playerUp.y, this.playerUp.z);
+        this.playerPos.copy(shCenter).addScaledVector(this.playerUp, egR);
         this.playerVel.set(0, 0, 0);
         this.standingOnShipId = null;
         this.isGrounded = true;
       }
-      this.playerUp.copy(this.playerPos).normalize();
+      this.activeTrampolineIdx = null;
+      this.lastContactWasTrampoline = false;
+      this.coyoteTimeLeft = 0;
+      this.wasGroundedPrev = true;
+      this.playerUp.copy(this.playerPos).sub(shCenter).normalize();
+      this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+      this.reorthogonalizeTangent(this.camForwardBasis, this.playerUp);
+      this.prevRadialForClimb = this.playerPos.distanceTo(shCenter);
+      if (this.localRig) {
+        this.localRig.root.position.copy(this.playerPos);
+        this.buildOrientationFromUpForward(this.localRig.root.quaternion, this.playerUp, this.playerForward);
+        this.localRig.root.updateMatrixWorld(true);
+      }
     }
 
-    this.audio.playJump(false);
+    this.audio.playClick();
     this.emitHudSnapshot(true);
   }
 
@@ -6325,6 +6445,10 @@ export class PlanetGameEngine {
     this.playerForward.set(0, 0, 1);
     this.camForwardBasis.set(0, 0, 1);
     this.playerVel.set(0, 0, 0);
+    this.coyoteTimeLeft = 0;
+    this.lastContactWasTrampoline = false;
+    this.exhaustedFromRun = false;
+    this.prevRadialForClimb = spawnR;
     this.isGrounded = true;
     this.wasGroundedPrev = true;
 
@@ -6349,73 +6473,6 @@ export class PlanetGameEngine {
     this.lastNetSendMs = 0; // Push updated spawn position to server on next tick
     this.persistLocalRecord();
     this.onToast('Volviste al punto de inicio.');
-    this.emitHudSnapshot(true);
-  }
-
-  public travelToSolis(): void {
-    this.audio.unlock();
-    this.audio.playClick();
-    if (this.activePlanet === 'ember') {
-      this.returnToSpawn();
-      return;
-    }
-
-    // Cleanly exit any ride, ship, climb, or ragdoll before travelling to Solis
-    if (this.activeShipRide) {
-      this.activeShipRide = null;
-      this.shipThrustUp = false;
-      this.shipThrustDown = false;
-      if (this.connected) this.multiplayer.leaveShip();
-    }
-    if (this.activeSeesawRide) {
-      this.activeSeesawRide = null;
-      if (this.connected) this.multiplayer.leaveSeesaw();
-    }
-    if (this.activeSwingRide) {
-      this.activeSwingRide = null;
-      this.swingPumpHeld = false;
-      if (this.connected) this.multiplayer.leaveSwing();
-    }
-    this.activeSlideRide = null;
-    this.standingOnShipId = null;
-    this.climbState = null;
-    this.isRagdoll = false;
-    this.onShipSeatPrompts?.([]);
-
-    // Land on a sunlit warm dark-earth ridge of Solis facing Planeta Gatuno
-    this.activePlanet = 'ember';
-    const dir = new THREE.Vector3(-0.62, 0.56, -0.55).normalize();
-    const surfR = getPlanet2SurfaceRadius(dir.x, dir.y, dir.z);
-    this.playerUp.copy(dir);
-    this.playerPos.copy(this.planet2Center).addScaledVector(dir, surfR);
-    const lookHome = new THREE.Vector3(0, 0, 0).sub(this.playerPos).normalize();
-    this.playerForward.copy(lookHome);
-    this.reorthogonalizeTangent(this.playerForward, this.playerUp);
-    this.camForwardBasis.copy(this.playerForward);
-    this.playerVel.set(0, 0, 0);
-    this.isGrounded = true;
-    this.wasGroundedPrev = true;
-
-    if (this.localRig) {
-      this.localRig.root.position.copy(this.playerPos);
-      this.buildOrientationFromUpForward(this.localRig.root.quaternion, this.playerUp, this.playerForward);
-      this.localRig.root.updateMatrixWorld(true);
-    }
-
-    const horizDist = Math.cos(this.camPitch) * this.camDist;
-    const vertDist = Math.sin(this.camPitch) * this.camDist;
-    this.camCurrentPos
-      .copy(this.playerPos)
-      .addScaledVector(this.playerUp, vertDist + 1.45)
-      .addScaledVector(this.camForwardBasis, -horizDist);
-    this.camLookTarget.copy(this.playerPos).addScaledVector(this.playerUp, 1.35);
-    this.camera.up.copy(this.playerUp);
-    this.camera.position.copy(this.camCurrentPos);
-    this.camera.lookAt(this.camLookTarget);
-
-    this.lastNetSendMs = 0;
-    this.persistLocalRecord();
-    this.onToast('Llegaste a Solis: un planeta cálido 3× más grande.');
     this.emitHudSnapshot(true);
   }
 

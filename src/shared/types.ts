@@ -26,6 +26,7 @@ export interface CatStats {
   energy: number;            // 0 - 100
   strength: number;          // grows from eating potatoes/fruits, climbing, running, fighting
   staminaAdaptation: number; // 0 - 100 adaptation from running, jumping & hill climbing
+  solisAdaptation?: number;  // 0 - 100 adaptation to Solis's 3× gravity & heat (starts at 0)
   resistance?: number;       // 0 - 100 subtle toughness gained from every scratch/fight
   hp?: number;               // 0 - 100 vitality; faint when 0 or overwhelmed by much stronger cat
   fightsCount?: number;

@@ -231,6 +231,7 @@ export function saveStatsBackup(playerId: string, stats: CatStats): void {
     map[playerId] = {
       strength: Math.max(Number(prev.strength || 0), Number(stats.strength || 10)),
       staminaAdaptation: Math.max(Number(prev.staminaAdaptation || 0), Number(stats.staminaAdaptation || 0)),
+      solisAdaptation: Math.max(Number(prev.solisAdaptation || 0), Number(stats.solisAdaptation || 0)),
       resistance: Math.max(Number(prev.resistance || 0), Number(stats.resistance || 0)),
       distanceRunM: Math.max(Number(prev.distanceRunM || 0), Number(stats.distanceRunM || 0)),
       jumpsCount: Math.max(Number(prev.jumpsCount || 0), Number(stats.jumpsCount || 0)),

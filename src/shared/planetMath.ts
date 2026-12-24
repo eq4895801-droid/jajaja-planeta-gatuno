@@ -1016,7 +1016,8 @@ export function getSunDirection(worldElapsedSec: number): Vec3Tuple {
 // ============================================================================
 export const PLANET2_RADIUS = PLANET_RADIUS * 3; // 420 (exact 3× larger!)
 export const PLANET2_CENTER: Vec3Tuple = { x: 1800, y: 980, z: 1350 }; // Visible majestically from Planeta Gatuno's sky & safely clear of Moon orbit (1480)!
-export const PLANET2_GRAVITY_ACCEL = 19.5;
+export const PLANET2_GRAVITY_ACCEL = GRAVITY_ACCEL * 3; // Exactly 3× Planeta Gatuno's gravity!
+export const PLANET2_SHIP_GRAVITY_ACCEL = SHIP_GRAVITY_ACCEL * 3; // Ships also feel 3× gravity inside Solis
 export const PLANET2_SHIP_GRAVITY_MAX_ALT = 135;
 export const PLANET2_SUN_BASE_DIST = 1750; // Closer to the Sun than Planeta Gatuno (2600)!
 export const PLANET2_YEAR_SECONDS = SEASON_DURATION_SECONDS * 2; // 2 months total (2 months faster than 4-month Planeta Gatuno!)

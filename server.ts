@@ -28,6 +28,8 @@ import {
   INITIAL_TIME_OFFSET_SEC,
   PLANET2_CENTER,
   PLANET2_RADIUS,
+  PLANET2_SHIP_GRAVITY_ACCEL,
+  PLANET2_SHIP_GRAVITY_MAX_ALT,
   SHIP_GRAVITY_ACCEL,
   SHIP_GRAVITY_MAX_ALT,
   computeCatGrowthScale,
@@ -63,6 +65,7 @@ function createDefaultStats(): CatStats {
     energy: 100,
     strength: 10,
     staminaAdaptation: 0,
+    solisAdaptation: 0,
     resistance: 0,
     hp: 100,
     fightsCount: 0,
@@ -77,6 +80,7 @@ function sanitizeStats(raw: unknown, fallback: CatStats): CatStats {
   const o = raw as Record<string, unknown>;
   const clampNum = (val: unknown, fb: number, min: number, max: number) =>
     Number.isFinite(val) ? Math.max(min, Math.min(max, Number(val))) : fb;
+  const fbSolis = typeof fallback.solisAdaptation === 'number' ? fallback.solisAdaptation : 0;
   const fbRes = typeof fallback.resistance === 'number' ? fallback.resistance : 0;
   const fbHp = typeof fallback.hp === 'number' ? fallback.hp : 100;
   const fbFights = typeof fallback.fightsCount === 'number' ? fallback.fightsCount : 0;
@@ -84,6 +88,7 @@ function sanitizeStats(raw: unknown, fallback: CatStats): CatStats {
     energy: Number(clampNum(o.energy, fallback.energy, 0, 100).toFixed(2)),
     strength: Number(clampNum(o.strength, fallback.strength, fallback.strength, 9999).toFixed(2)),
     staminaAdaptation: Number(clampNum(o.staminaAdaptation, fallback.staminaAdaptation, fallback.staminaAdaptation, 100).toFixed(2)),
+    solisAdaptation: Number(clampNum(o.solisAdaptation, fbSolis, fbSolis, 100).toFixed(2)),
     resistance: Number(clampNum(o.resistance, fbRes, fbRes, 100).toFixed(2)),
     hp: Number(clampNum(o.hp, fbHp, 0, 100).toFixed(2)),
     fightsCount: Math.floor(clampNum(o.fightsCount, fbFights, fbFights, 1e8)),
@@ -1249,7 +1254,9 @@ async function startServer(): Promise<void> {
         const fb = saved.stats || createDefaultStats();
         const nextStats = sanitizeStats(msg.stats, fb);
         const permanentGrew =
-          nextStats.strength > fb.strength || nextStats.staminaAdaptation > fb.staminaAdaptation;
+          nextStats.strength > fb.strength ||
+          nextStats.staminaAdaptation > fb.staminaAdaptation ||
+          (nextStats.solisAdaptation ?? 0) > (fb.solisAdaptation ?? 0);
         saved.stats = nextStats;
         player.stats = nextStats;
         if (permanentGrew) flushSaveNow();
@@ -1439,17 +1446,32 @@ async function startServer(): Promise<void> {
         const sh = ships.get(msg.shipId);
         if (!sh || sh.seats[6] !== joinedPlayerId) return; // ONLY the seated driver controls flight!
         if (!isValidVec3(msg.pos) || !isValidQuat(msg.quat) || !isValidVec3(msg.vel)) return;
-        const pLen = Math.hypot(msg.pos.x, msg.pos.y, msg.pos.z);
+        const mainAltS = Math.hypot(msg.pos.x, msg.pos.y, msg.pos.z) - 140;
+        const p2DxS = msg.pos.x - PLANET2_CENTER.x;
+        const p2DyS = msg.pos.y - PLANET2_CENTER.y;
+        const p2DzS = msg.pos.z - PLANET2_CENTER.z;
+        const p2AltS = Math.hypot(p2DxS, p2DyS, p2DzS) - PLANET2_RADIUS;
+        const onSolis = p2AltS < mainAltS && p2AltS < 420;
+        const cX = onSolis ? PLANET2_CENTER.x : 0;
+        const cY = onSolis ? PLANET2_CENTER.y : 0;
+        const cZ = onSolis ? PLANET2_CENTER.z : 0;
+        const rx = msg.pos.x - cX;
+        const ry = msg.pos.y - cY;
+        const rz = msg.pos.z - cZ;
+        const pLen = Math.hypot(rx, ry, rz);
         if (!Number.isFinite(pLen) || pLen < 10) return;
-        const dir = { x: msg.pos.x / pLen, y: msg.pos.y / pLen, z: msg.pos.z / pLen };
-        const minR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
+        const dir = { x: rx / pLen, y: ry / pLen, z: rz / pLen };
+        const minR = onSolis
+          ? getPlanet2SurfaceRadius(dir.x, dir.y, dir.z)
+          : getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
         const finalR = Math.max(minR, pLen);
-        sh.pos = { x: dir.x * finalR, y: dir.y * finalR, z: dir.z * finalR };
+        const maxAlt = onSolis ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+        sh.pos = { x: cX + dir.x * finalR, y: cY + dir.y * finalR, z: cZ + dir.z * finalR };
         sh.quat = msg.quat;
         sh.vel = msg.vel;
         sh.thrustUp = Boolean(msg.thrustUp);
         sh.thrustDown = Boolean(msg.thrustDown);
-        sh.isInSpace = Boolean(msg.isInSpace || finalR - minR >= SHIP_GRAVITY_MAX_ALT);
+        sh.isInSpace = Boolean(msg.isInSpace || finalR - minR >= maxAlt);
         broadcast({ type: 'ship:updated', ship: sh }, joinedPlayerId);
       }
     });
@@ -1581,14 +1603,30 @@ async function startServer(): Promise<void> {
     // float peacefully in place if left out in zero-G outer space!
     for (const sh of ships.values()) {
       if (sh.seats[6] !== null) continue; // Seated driver simulates flight live
-      const pLen = Math.hypot(sh.pos.x, sh.pos.y, sh.pos.z);
+      const mainAltS = Math.hypot(sh.pos.x, sh.pos.y, sh.pos.z) - 140;
+      const p2DxS = sh.pos.x - PLANET2_CENTER.x;
+      const p2DyS = sh.pos.y - PLANET2_CENTER.y;
+      const p2DzS = sh.pos.z - PLANET2_CENTER.z;
+      const p2AltS = Math.hypot(p2DxS, p2DyS, p2DzS) - PLANET2_RADIUS;
+      const onSolis = p2AltS < mainAltS && p2AltS < 420;
+      const cX = onSolis ? PLANET2_CENTER.x : 0;
+      const cY = onSolis ? PLANET2_CENTER.y : 0;
+      const cZ = onSolis ? PLANET2_CENTER.z : 0;
+      const rx = sh.pos.x - cX;
+      const ry = sh.pos.y - cY;
+      const rz = sh.pos.z - cZ;
+      const pLen = Math.hypot(rx, ry, rz);
       if (pLen < 1) continue;
-      const ux = sh.pos.x / pLen;
-      const uy = sh.pos.y / pLen;
-      const uz = sh.pos.z / pLen;
-      const groundR = getPlanetSurfaceRadius(ux, uy, uz);
+      const ux = rx / pLen;
+      const uy = ry / pLen;
+      const uz = rz / pLen;
+      const groundR = onSolis
+        ? getPlanet2SurfaceRadius(ux, uy, uz)
+        : getPlanetSurfaceRadius(ux, uy, uz);
+      const maxAlt = onSolis ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+      const gravAccel = onSolis ? PLANET2_SHIP_GRAVITY_ACCEL : SHIP_GRAVITY_ACCEL;
       const alt = pLen - groundR;
-      if (alt >= SHIP_GRAVITY_MAX_ALT) {
+      if (alt >= maxAlt) {
         if (!sh.isInSpace || Math.hypot(sh.vel.x, sh.vel.y, sh.vel.z) > 0.05) {
           sh.vel = {
             x: sh.vel.x * 0.96,
@@ -1602,10 +1640,10 @@ async function startServer(): Promise<void> {
       }
       if (alt > 0.03 || Math.abs(sh.vel.x) > 0.05 || Math.abs(sh.vel.y) > 0.05 || Math.abs(sh.vel.z) > 0.05) {
         sh.isInSpace = false;
-        const gravFactor = Math.max(0, 1 - Math.max(0, alt - 65) / (SHIP_GRAVITY_MAX_ALT - 65));
-        sh.vel.x -= ux * SHIP_GRAVITY_ACCEL * gravFactor * playgroundDt;
-        sh.vel.y -= uy * SHIP_GRAVITY_ACCEL * gravFactor * playgroundDt;
-        sh.vel.z -= uz * SHIP_GRAVITY_ACCEL * gravFactor * playgroundDt;
+        const gravFactor = Math.max(0, 1 - Math.max(0, alt - (maxAlt - 30)) / 30);
+        sh.vel.x -= ux * gravAccel * gravFactor * playgroundDt;
+        sh.vel.y -= uy * gravAccel * gravFactor * playgroundDt;
+        sh.vel.z -= uz * gravAccel * gravFactor * playgroundDt;
         // Soft atmospheric drag
         sh.vel.x *= 0.985;
         sh.vel.y *= 0.985;
@@ -1613,15 +1651,20 @@ async function startServer(): Promise<void> {
         let nx = sh.pos.x + sh.vel.x * playgroundDt;
         let ny = sh.pos.y + sh.vel.y * playgroundDt;
         let nz = sh.pos.z + sh.vel.z * playgroundDt;
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        const nux = nx / nl;
-        const nuy = ny / nl;
-        const nuz = nz / nl;
-        const nGround = getPlanetSurfaceRadius(nux, nuy, nuz);
+        const nrx = nx - cX;
+        const nry = ny - cY;
+        const nrz = nz - cZ;
+        const nl = Math.hypot(nrx, nry, nrz) || 1;
+        const nux = nrx / nl;
+        const nuy = nry / nl;
+        const nuz = nrz / nl;
+        const nGround = onSolis
+          ? getPlanet2SurfaceRadius(nux, nuy, nuz)
+          : getPlanetSurfaceRadius(nux, nuy, nuz);
         if (nl <= nGround) {
-          nx = nux * nGround;
-          ny = nuy * nGround;
-          nz = nuz * nGround;
+          nx = cX + nux * nGround;
+          ny = cY + nuy * nGround;
+          nz = cZ + nuz * nGround;
           sh.vel = { x: 0, y: 0, z: 0 };
         }
         sh.pos = { x: nx, y: ny, z: nz };

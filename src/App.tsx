@@ -88,6 +88,7 @@ const INITIAL_HUD: HudSnapshot = {
     energy: 100,
     strength: 10,
     staminaAdaptation: 0,
+    solisAdaptation: 0,
     resistance: 0,
     hp: 100,
     fightsCount: 0,
@@ -354,6 +355,11 @@ export default function App() {
                 </span>
               </span>
               <span className="text-rose-200/95">Fza {hud.stats.strength.toFixed(1)}</span>
+              {hud.currentPlanet === 'ember' && (
+                <span className="text-amber-300/95">
+                  Solis {Math.round(hud.stats.solisAdaptation ?? 0)}%
+                </span>
+              )}
               {((hud.stats.hp ?? 100) < 100 || hud.isFainted) && (
                 <span className="inline-flex items-center gap-1">
                   <span className="text-red-300">S</span>
@@ -391,16 +397,6 @@ export default function App() {
               <Plus className="w-4 h-4" />
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => engineRef.current?.travelToSolis()}
-            title={hud.currentPlanet === 'ember' ? 'Volver a Planeta Gatuno' : 'Viajar a Solis'}
-            className="hud-surface hover:bg-white/20 px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Sun className={`w-3.5 h-3.5 shrink-0 ${hud.currentPlanet === 'ember' ? 'text-sky-200' : 'text-amber-300'}`} />
-            <span>{hud.currentPlanet === 'ember' ? 'Volver a Gatuno' : 'Ir a Solis'}</span>
-          </button>
 
           <button
             type="button"
@@ -1050,6 +1046,12 @@ export default function App() {
                 <span className="text-slate-500">Adaptación física</span>
                 <span className="font-medium text-slate-800">
                   {Math.round(hud.stats.staminaAdaptation)}%
+                </span>
+              </div>
+              <div className="py-2 flex justify-between tabular-nums">
+                <span className="text-slate-500">Adaptación Solis</span>
+                <span className="font-medium text-amber-700">
+                  {Math.round(hud.stats.solisAdaptation ?? 0)}%
                 </span>
               </div>
               <div className="py-2 flex justify-between tabular-nums">
