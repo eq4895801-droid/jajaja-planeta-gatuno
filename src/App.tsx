@@ -5,9 +5,12 @@ import {
   ChevronUp,
   Cloud,
   CloudSun,
+  DoorOpen,
   Footprints,
   Heart,
   Home,
+  KeyRound,
+  Lock,
   MessageCircle,
   Minus,
   Moon,
@@ -19,6 +22,7 @@ import {
   Smile,
   Sparkles,
   Sun,
+  Unlock,
   UserPlus,
   Users,
   Volume2,
@@ -55,6 +59,7 @@ const SURFACE_LABELS: Record<SurfaceType, string> = {
   water: 'Agua',
   wood: 'Madera',
   trampoline: 'Cama elástica',
+  tile: 'Piso',
 };
 
 const CONTOUR_LABELS: Record<string, string> = {
@@ -98,6 +103,7 @@ const INITIAL_HUD: HudSnapshot = {
   },
   heldItem: null,
   interactPrompt: null,
+  houseUI: null,
   playgroundUI: {
     ridingSeesaw: null,
     ridingSwing: null,
@@ -664,7 +670,7 @@ export default function App() {
                     onClick={() => engineRef.current?.sitNearestSeesaw()}
                     className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600/90 hover:bg-amber-500 text-white border border-amber-300/40 shadow-xl transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    Subir
+                    Subir · Sube y baja
                   </button>
                 )}
 
@@ -676,7 +682,7 @@ export default function App() {
                       onClick={() => engineRef.current?.sitSwingLevel(lvl)}
                       className="px-4 py-2 rounded-xl text-xs font-semibold bg-pink-700/90 hover:bg-pink-600 text-white border border-pink-300/40 shadow-xl transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      Nivel {lvl + 1}
+                      Columpio · Nv. {lvl + 1}
                     </button>
                   ))}
 
@@ -686,7 +692,7 @@ export default function App() {
                     onClick={() => engineRef.current?.startSlide()}
                     className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-700/90 hover:bg-rose-600 text-white border border-rose-300/40 shadow-xl transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    Deslizar
+                    {hud.playgroundUI.nearbySlide.kind === 'curved' ? 'Deslizar · Curvo' : 'Deslizar · Recto'}
                   </button>
                 )}
               </>
@@ -739,6 +745,93 @@ export default function App() {
                   Soltar
                 </button>
               </>
+            )}
+          </div>
+        )}
+
+      {/* House Interactions (Doors: Abrir/Cerrar/Con seguro, Interior Latch: Poner seguro/Quitar seguro, Key: Tomar/Dejar llave) */}
+      {hud.houseUI &&
+        !hud.isClimbingTree &&
+        !hud.isFainted &&
+        !hud.isRagdoll &&
+        !hud.playgroundUI.ridingShip &&
+        !hud.playgroundUI.ridingSeesaw &&
+        !hud.playgroundUI.ridingSwing &&
+        !hud.playgroundUI.isSliding && (
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 max-w-[92vw] ${
+              hud.interactPrompt || hud.heldItem
+                ? 'bottom-44'
+                : hud.playgroundUI.nearbyShip ||
+                    hud.playgroundUI.nearbySeesaw ||
+                    hud.playgroundUI.nearbySwing ||
+                    hud.playgroundUI.nearbySlide
+                  ? 'bottom-44'
+                  : 'bottom-32'
+            }`}
+          >
+            {hud.houseUI.nearDoor && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleHouseDoor(hud.houseUI!.houseId, hud.houseUI!.nearDoor!.door)}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-xl transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 border ${
+                  hud.houseUI.nearDoor.canToggle
+                    ? 'hud-surface hover:bg-purple-500/45 border-purple-200/40'
+                    : 'bg-rose-950/85 hover:bg-rose-900/90 border-rose-400/50 text-rose-100'
+                }`}
+              >
+                {hud.houseUI.nearDoor.canToggle ? (
+                  <DoorOpen className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                {hud.houseUI.nearDoor.actionLabel}
+              </button>
+            )}
+            {hud.houseUI.canToggleLock && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleHouseLock(hud.houseUI!.houseId)}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-xl transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 border ${
+                  hud.houseUI.frontLocked
+                    ? 'bg-amber-600/90 hover:bg-amber-500 border-amber-300/60'
+                    : 'hud-surface hover:bg-amber-500/40 border-amber-200/40'
+                }`}
+              >
+                {hud.houseUI.frontLocked ? (
+                  <Unlock className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                {hud.houseUI.frontLocked ? 'Quitar seguro' : 'Poner seguro'}
+              </button>
+            )}
+            {hud.houseUI.nearKeyHook && (
+              hud.houseUI.keyTakenByOther ? (
+                <div className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 shadow-xl whitespace-nowrap flex items-center gap-1.5 border border-white/15 bg-slate-900/75">
+                  <KeyRound className="w-3.5 h-3.5 opacity-60" />
+                  Llave tomada
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hud.houseUI!.ownsKey) {
+                      engineRef.current?.returnHouseKey(hud.houseUI!.houseId);
+                    } else {
+                      engineRef.current?.takeHouseKey(hud.houseUI!.houseId);
+                    }
+                  }}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-xl transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 border ${
+                    hud.houseUI.ownsKey
+                      ? 'hud-surface hover:bg-white/25 border-yellow-200/40'
+                      : 'bg-yellow-600/90 hover:bg-yellow-500 border-yellow-200/60'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {hud.houseUI.ownsKey ? 'Dejar llave' : 'Tomar'}
+                </button>
+              )
             )}
           </div>
         )}

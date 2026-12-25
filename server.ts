@@ -14,6 +14,7 @@ import type {
   FriendEntry,
   FruitKind,
   FurPattern,
+  HouseDoorNetState,
   PlayerNetState,
   SavedPlayerRecord,
   SeesawNetState,
@@ -556,6 +557,43 @@ for (const sp of planetProps.ships) {
   });
 }
 
+// Persistent house doors, latches & STRICTLY EXCLUSIVE single key ownership per house
+const houses = new Map<number, HouseDoorNetState>();
+for (const h of planetProps.houses) {
+  houses.set(h.id, {
+    houseId: h.id,
+    frontOpen: false,
+    frontLocked: false,
+    roomLeftOpen: false,
+    roomRightOpen: false,
+    keyOwnerId: null,
+  });
+}
+// Recover single exclusive owner per house from saved players (resolve any legacy duplicates by most recent lastSeen)
+let dedupedKeys = false;
+const sortedSavedPlayers = Object.values(worldData.players).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+for (const rec of sortedSavedPlayers) {
+  if (!Array.isArray(rec.houseKeys) || rec.houseKeys.length === 0) continue;
+  const kept: number[] = [];
+  for (const hId of rec.houseKeys) {
+    const hs = houses.get(hId);
+    if (!hs) continue;
+    if (!hs.keyOwnerId) {
+      hs.keyOwnerId = rec.playerId;
+      kept.push(hId);
+    } else if (hs.keyOwnerId === rec.playerId) {
+      if (!kept.includes(hId)) kept.push(hId);
+    } else {
+      dedupedKeys = true;
+    }
+  }
+  if (kept.length !== rec.houseKeys.length) {
+    rec.houseKeys = kept;
+    dedupedKeys = true;
+  }
+}
+if (dedupedKeys) scheduleSave();
+
 function removePlayerFromShips(playerId: string): void {
   for (const sh of ships.values()) {
     let changed = false;
@@ -872,6 +910,7 @@ async function startServer(): Promise<void> {
           seesaws: Array.from(seesaws.values()),
           swings: Array.from(swings.values()),
           ships: Array.from(ships.values()),
+          houses: Array.from(houses.values()),
         });
 
         // Notify everyone else immediately & broadcast reconciled roster so nobody is ever missed
@@ -1446,33 +1485,109 @@ async function startServer(): Promise<void> {
         const sh = ships.get(msg.shipId);
         if (!sh || sh.seats[6] !== joinedPlayerId) return; // ONLY the seated driver controls flight!
         if (!isValidVec3(msg.pos) || !isValidQuat(msg.quat) || !isValidVec3(msg.vel)) return;
-        const mainAltS = Math.hypot(msg.pos.x, msg.pos.y, msg.pos.z) - 140;
+        const mainLenS = Math.hypot(msg.pos.x, msg.pos.y, msg.pos.z);
+        if (!Number.isFinite(mainLenS) || mainLenS < 10) return;
+        const mDirX = msg.pos.x / mainLenS;
+        const mDirY = msg.pos.y / mainLenS;
+        const mDirZ = msg.pos.z / mainLenS;
+        const mainMinR = getPlanetSurfaceRadius(mDirX, mDirY, mDirZ);
+        const mainAltS = mainLenS - mainMinR;
+
         const p2DxS = msg.pos.x - PLANET2_CENTER.x;
         const p2DyS = msg.pos.y - PLANET2_CENTER.y;
         const p2DzS = msg.pos.z - PLANET2_CENTER.z;
-        const p2AltS = Math.hypot(p2DxS, p2DyS, p2DzS) - PLANET2_RADIUS;
-        const onSolis = p2AltS < mainAltS && p2AltS < 420;
-        const cX = onSolis ? PLANET2_CENTER.x : 0;
-        const cY = onSolis ? PLANET2_CENTER.y : 0;
-        const cZ = onSolis ? PLANET2_CENTER.z : 0;
-        const rx = msg.pos.x - cX;
-        const ry = msg.pos.y - cY;
-        const rz = msg.pos.z - cZ;
-        const pLen = Math.hypot(rx, ry, rz);
-        if (!Number.isFinite(pLen) || pLen < 10) return;
-        const dir = { x: rx / pLen, y: ry / pLen, z: rz / pLen };
-        const minR = onSolis
-          ? getPlanet2SurfaceRadius(dir.x, dir.y, dir.z)
-          : getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
-        const finalR = Math.max(minR, pLen);
-        const maxAlt = onSolis ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
-        sh.pos = { x: cX + dir.x * finalR, y: cY + dir.y * finalR, z: cZ + dir.z * finalR };
+        const p2LenS = Math.hypot(p2DxS, p2DyS, p2DzS);
+        if (!Number.isFinite(p2LenS) || p2LenS < 10) return;
+        const p2DirX = p2DxS / p2LenS;
+        const p2DirY = p2DyS / p2LenS;
+        const p2DirZ = p2DzS / p2LenS;
+        const p2MinR = getPlanet2SurfaceRadius(p2DirX, p2DirY, p2DirZ);
+        const p2AltS = p2LenS - p2MinR;
+
+        const inMainAtmo = mainAltS < SHIP_GRAVITY_MAX_ALT;
+        const inSolisAtmo = p2AltS < PLANET2_SHIP_GRAVITY_MAX_ALT;
+
+        if (!inMainAtmo && !inSolisAtmo) {
+          // Deep space: preserve exact 3D position with zero planetary clamping or pull
+          sh.pos = { x: msg.pos.x, y: msg.pos.y, z: msg.pos.z };
+          sh.isInSpace = true;
+        } else {
+          const onSolis = inSolisAtmo && (!inMainAtmo || p2AltS < mainAltS);
+          const cX = onSolis ? PLANET2_CENTER.x : 0;
+          const cY = onSolis ? PLANET2_CENTER.y : 0;
+          const cZ = onSolis ? PLANET2_CENTER.z : 0;
+          const dirX = onSolis ? p2DirX : mDirX;
+          const dirY = onSolis ? p2DirY : mDirY;
+          const dirZ = onSolis ? p2DirZ : mDirZ;
+          const minR = onSolis ? p2MinR : mainMinR;
+          const pLen = onSolis ? p2LenS : mainLenS;
+          const finalR = Math.max(minR, pLen);
+          sh.pos = { x: cX + dirX * finalR, y: cY + dirY * finalR, z: cZ + dirZ * finalR };
+          sh.isInSpace = false;
+        }
         sh.quat = msg.quat;
         sh.vel = msg.vel;
         sh.thrustUp = Boolean(msg.thrustUp);
         sh.thrustDown = Boolean(msg.thrustDown);
-        sh.isInSpace = Boolean(msg.isInSpace || finalR - minR >= maxAlt);
         broadcast({ type: 'ship:updated', ship: sh }, joinedPlayerId);
+      } else if (msg.type === 'house:door_toggle') {
+        const h = houses.get(msg.houseId);
+        const rec = worldData.players[joinedPlayerId];
+        if (!h || !rec) return;
+        const ownsKey = h.keyOwnerId === joinedPlayerId;
+        if (msg.door === 'front') {
+          if (h.frontLocked) {
+            // ONLY the specific player holding THIS house's exclusive key can unlock/open a locked door!
+            if (!ownsKey) return;
+            h.frontLocked = false;
+            h.frontOpen = true;
+          } else {
+            h.frontOpen = !h.frontOpen;
+          }
+        } else if (msg.door === 'left') {
+          h.roomLeftOpen = !h.roomLeftOpen;
+        } else if (msg.door === 'right') {
+          h.roomRightOpen = !h.roomRightOpen;
+        }
+        broadcast({ type: 'house:updated', house: h });
+      } else if (msg.type === 'house:lock_toggle') {
+        const h = houses.get(msg.houseId);
+        const rec = worldData.players[joinedPlayerId];
+        if (!h || !rec) return;
+        // STRICT RULE: ONLY the exact player who holds THIS house's key can lock OR unlock (inside or outside!)
+        if (h.keyOwnerId !== joinedPlayerId) return;
+        h.frontLocked = !h.frontLocked;
+        if (h.frontLocked && h.frontOpen) {
+          h.frontOpen = false;
+        }
+        broadcast({ type: 'house:updated', house: h });
+      } else if (msg.type === 'house:take_key') {
+        const h = houses.get(msg.houseId);
+        const rec = worldData.players[joinedPlayerId];
+        if (!h || !rec) return;
+        // Exclusive single key: nobody else can take a key while another player holds it!
+        if (h.keyOwnerId && h.keyOwnerId !== joinedPlayerId) return;
+        h.keyOwnerId = joinedPlayerId;
+        const cur = Array.isArray(rec.houseKeys) ? [...rec.houseKeys] : [];
+        if (!cur.includes(msg.houseId)) {
+          cur.push(msg.houseId);
+          rec.houseKeys = cur;
+        }
+        scheduleSave();
+        sendJson(ws, { type: 'player:house_keys_updated', houseKeys: cur });
+        broadcast({ type: 'house:updated', house: h });
+      } else if (msg.type === 'house:return_key') {
+        const h = houses.get(msg.houseId);
+        const rec = worldData.players[joinedPlayerId];
+        if (!h || !rec) return;
+        // Only the actual key holder can hang the key back in its place!
+        if (h.keyOwnerId && h.keyOwnerId !== joinedPlayerId) return;
+        h.keyOwnerId = null;
+        const cur = Array.isArray(rec.houseKeys) ? rec.houseKeys.filter((k) => k !== msg.houseId) : [];
+        rec.houseKeys = cur;
+        scheduleSave();
+        sendJson(ws, { type: 'player:house_keys_updated', houseKeys: cur });
+        broadcast({ type: 'house:updated', house: h });
       }
     });
 
@@ -1552,10 +1667,10 @@ async function startServer(): Promise<void> {
 
       if (ss.angle > SEESAW_MAX_ANGLE) {
         ss.angle = SEESAW_MAX_ANGLE;
-        ss.angularVel = Math.abs(ss.angularVel) > 0.35 ? -ss.angularVel * 0.24 : 0;
+        ss.angularVel = Math.abs(ss.angularVel) > 0.18 ? -Math.abs(ss.angularVel) * 0.34 : 0;
       } else if (ss.angle < -SEESAW_MAX_ANGLE) {
         ss.angle = -SEESAW_MAX_ANGLE;
-        ss.angularVel = Math.abs(ss.angularVel) > 0.35 ? -ss.angularVel * 0.24 : 0;
+        ss.angularVel = Math.abs(ss.angularVel) > 0.18 ? Math.abs(ss.angularVel) * 0.34 : 0;
       }
       if (Math.abs(ss.angle) < 0.001 && Math.abs(ss.angularVel) < 0.002 && nA === 0 && nB === 0) {
         ss.angle = 0;
@@ -1576,17 +1691,19 @@ async function startServer(): Promise<void> {
           sw.angVels[i] = 0;
           continue;
         }
-        // Fluid damped pendulum with soft elastic apex turnaround
-        const acc = -6.4 * Math.sin(ang) - 0.16 * vel;
+        // Smooth damped pendulum with soft progressive apex cushion (no jerky wall bounce)
+        const absRatio = Math.max(0, (Math.abs(ang) - SWING_MAX_ANGLE * 0.78) / (SWING_MAX_ANGLE * 0.22));
+        const apexCushion = absRatio > 0 && Math.sign(vel) === Math.sign(ang) ? -Math.sign(ang) * absRatio * absRatio * 14.0 : 0;
+        const acc = -6.2 * Math.sin(ang) - 0.14 * vel + apexCushion;
         const nextVel = vel + acc * playgroundDt;
         let nextAng = ang + nextVel * playgroundDt;
         let finalVel = nextVel;
         if (nextAng > SWING_MAX_ANGLE) {
           nextAng = SWING_MAX_ANGLE;
-          finalVel = -Math.max(0.35, Math.abs(nextVel) * 0.65);
+          finalVel = -Math.max(0.18, Math.abs(nextVel) * 0.45);
         } else if (nextAng < -SWING_MAX_ANGLE) {
           nextAng = -SWING_MAX_ANGLE;
-          finalVel = Math.max(0.35, Math.abs(nextVel) * 0.65);
+          finalVel = Math.max(0.18, Math.abs(nextVel) * 0.45);
         }
         if (Math.abs(nextAng - ang) > 0.002 || Math.abs(finalVel - vel) > 0.01) {
           dirty = true;
@@ -1603,30 +1720,25 @@ async function startServer(): Promise<void> {
     // float peacefully in place if left out in zero-G outer space!
     for (const sh of ships.values()) {
       if (sh.seats[6] !== null) continue; // Seated driver simulates flight live
-      const mainAltS = Math.hypot(sh.pos.x, sh.pos.y, sh.pos.z) - 140;
+      const mainLenS = Math.hypot(sh.pos.x, sh.pos.y, sh.pos.z);
       const p2DxS = sh.pos.x - PLANET2_CENTER.x;
       const p2DyS = sh.pos.y - PLANET2_CENTER.y;
       const p2DzS = sh.pos.z - PLANET2_CENTER.z;
-      const p2AltS = Math.hypot(p2DxS, p2DyS, p2DzS) - PLANET2_RADIUS;
-      const onSolis = p2AltS < mainAltS && p2AltS < 420;
-      const cX = onSolis ? PLANET2_CENTER.x : 0;
-      const cY = onSolis ? PLANET2_CENTER.y : 0;
-      const cZ = onSolis ? PLANET2_CENTER.z : 0;
-      const rx = sh.pos.x - cX;
-      const ry = sh.pos.y - cY;
-      const rz = sh.pos.z - cZ;
-      const pLen = Math.hypot(rx, ry, rz);
-      if (pLen < 1) continue;
-      const ux = rx / pLen;
-      const uy = ry / pLen;
-      const uz = rz / pLen;
-      const groundR = onSolis
-        ? getPlanet2SurfaceRadius(ux, uy, uz)
-        : getPlanetSurfaceRadius(ux, uy, uz);
-      const maxAlt = onSolis ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
-      const gravAccel = onSolis ? PLANET2_SHIP_GRAVITY_ACCEL : SHIP_GRAVITY_ACCEL;
-      const alt = pLen - groundR;
-      if (alt >= maxAlt) {
+      const p2LenS = Math.hypot(p2DxS, p2DyS, p2DzS);
+      if (mainLenS < 1 || p2LenS < 1) continue;
+      const mUx = sh.pos.x / mainLenS;
+      const mUy = sh.pos.y / mainLenS;
+      const mUz = sh.pos.z / mainLenS;
+      const mainGroundR = getPlanetSurfaceRadius(mUx, mUy, mUz);
+      const mainAlt = mainLenS - mainGroundR;
+      const p2Ux = p2DxS / p2LenS;
+      const p2Uy = p2DyS / p2LenS;
+      const p2Uz = p2DzS / p2LenS;
+      const p2GroundR = getPlanet2SurfaceRadius(p2Ux, p2Uy, p2Uz);
+      const p2Alt = p2LenS - p2GroundR;
+      const inMainAtmo = mainAlt < SHIP_GRAVITY_MAX_ALT;
+      const inSolisAtmo = p2Alt < PLANET2_SHIP_GRAVITY_MAX_ALT;
+      if (!inMainAtmo && !inSolisAtmo) {
         if (!sh.isInSpace || Math.hypot(sh.vel.x, sh.vel.y, sh.vel.z) > 0.05) {
           sh.vel = {
             x: sh.vel.x * 0.96,
@@ -1638,6 +1750,17 @@ async function startServer(): Promise<void> {
         }
         continue;
       }
+      const onSolis = inSolisAtmo && (!inMainAtmo || p2Alt < mainAlt);
+      const cX = onSolis ? PLANET2_CENTER.x : 0;
+      const cY = onSolis ? PLANET2_CENTER.y : 0;
+      const cZ = onSolis ? PLANET2_CENTER.z : 0;
+      const ux = onSolis ? p2Ux : mUx;
+      const uy = onSolis ? p2Uy : mUy;
+      const uz = onSolis ? p2Uz : mUz;
+      const groundR = onSolis ? p2GroundR : mainGroundR;
+      const maxAlt = onSolis ? PLANET2_SHIP_GRAVITY_MAX_ALT : SHIP_GRAVITY_MAX_ALT;
+      const gravAccel = onSolis ? PLANET2_SHIP_GRAVITY_ACCEL : SHIP_GRAVITY_ACCEL;
+      const alt = onSolis ? p2Alt : mainAlt;
       if (alt > 0.03 || Math.abs(sh.vel.x) > 0.05 || Math.abs(sh.vel.y) > 0.05 || Math.abs(sh.vel.z) > 0.05) {
         sh.isInSpace = false;
         const gravFactor = Math.max(0, 1 - Math.max(0, alt - (maxAlt - 30)) / 30);

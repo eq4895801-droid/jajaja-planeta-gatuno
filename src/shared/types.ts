@@ -45,7 +45,7 @@ export interface DroppedItemState {
   droppedAt: number;
 }
 
-export type SurfaceType = 'dirt' | 'grass' | 'rock' | 'water' | 'wood' | 'trampoline';
+export type SurfaceType = 'dirt' | 'grass' | 'rock' | 'water' | 'wood' | 'trampoline' | 'tile';
 
 export interface CatProportions {
   scale: number;        // 0.86 - 1.14
@@ -175,6 +175,7 @@ export interface SavedPlayerRecord {
   friends: FriendEntry[];
   stats?: CatStats;
   heldItem?: HeldItemState | null;
+  houseKeys?: number[]; // Permanently owned house IDs whose keys the player took
   lastSeen: number;
 }
 
@@ -245,6 +246,15 @@ export interface ShipNetState {
   isInSpace: boolean;
 }
 
+export interface HouseDoorNetState {
+  houseId: number;
+  frontOpen: boolean;
+  frontLocked: boolean;
+  roomLeftOpen: boolean;
+  roomRightOpen: boolean;
+  keyOwnerId?: string | null; // Strictly ONE player at a time can own a house's key!
+}
+
 export interface WorldClockState {
   serverStartEpochMs: number;
   dayCycleSeconds: number;
@@ -303,7 +313,11 @@ export type ClientToServerMessage =
       thrustUp: boolean;
       thrustDown: boolean;
       isInSpace: boolean;
-    };
+    }
+  | { type: 'house:door_toggle'; houseId: number; door: 'front' | 'left' | 'right' }
+  | { type: 'house:lock_toggle'; houseId: number; isInside?: boolean }
+  | { type: 'house:take_key'; houseId: number }
+  | { type: 'house:return_key'; houseId: number };
 
 export type ServerToClientMessage =
   | {
@@ -320,6 +334,7 @@ export type ServerToClientMessage =
       seesaws: SeesawNetState[];
       swings: SwingNetState[];
       ships: ShipNetState[];
+      houses: HouseDoorNetState[];
     }
   | { type: 'player:joined'; player: PlayerNetState }
   | { type: 'player:moved'; player: Omit<PlayerNetState, 'dna'> }
@@ -407,4 +422,6 @@ export type ServerToClientMessage =
       seatIdx?: number;
       message?: string;
     }
+  | { type: 'house:updated'; house: HouseDoorNetState }
+  | { type: 'player:house_keys_updated'; houseKeys: number[] }
   | { type: 'save:ack'; savedAt: number };

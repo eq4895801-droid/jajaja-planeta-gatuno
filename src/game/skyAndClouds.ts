@@ -719,8 +719,8 @@ export class RealisticSkyAndClouds {
     this.keyLight.shadow.camera.right = shadowBound;
     this.keyLight.shadow.camera.top = shadowBound;
     this.keyLight.shadow.camera.bottom = -shadowBound;
-    this.keyLight.shadow.bias = -0.0002;
-    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.bias = -0.00025;
+    this.keyLight.shadow.normalBias = 0.015;
     this.keyLight.shadow.radius = 1.05;
     this.group.add(this.keyLight);
     this.group.add(this.keyLight.target);
@@ -740,8 +740,10 @@ export class RealisticSkyAndClouds {
     scene: THREE.Scene,
     delta: number,
     activePlanet: 'main' | 'ember' = 'main',
+    indoorFactor = 0,
   ): SkyTelemetry {
     const isEmber = activePlanet === 'ember';
+    const indoor = Math.max(0, Math.min(1, indoorFactor));
     const warmFactor = isEmber ? 1.0 : 0.0;
     const cel = getCelestialPositions(worldElapsedSec);
     const season = cel.season;
@@ -909,8 +911,8 @@ export class RealisticSkyAndClouds {
       this.keyLight.color.copy(this._targetColor);
 
       const basePeak = isEmber
-        ? 3.72
-        : 3.22 + season.heatFactor * 0.35 - season.rainFactor * 0.55;
+        ? 3.86
+        : 3.38 + season.heatFactor * 0.35 - season.rainFactor * 0.55;
       // Ramps cleanly from 0.25 right as Sun touches the horizon up to full strength
       const clearSunInt = THREE.MathUtils.lerp(0.28, basePeak, horizonLight);
       this.keyLight.intensity = clearSunInt * (0.58 + 0.42 * shadowClarity);
@@ -926,29 +928,30 @@ export class RealisticSkyAndClouds {
         .lerp(this._hemiDayGroundRain, isEmber ? 0 : season.rainFactor * 0.45);
       this.hemiLight.color.copy(this._hemiDaySky).lerp(this._hemiDaySkyTwi, twilightFactor * 0.32);
       this.hemiLight.groundColor.copy(this._hemiDayGround);
-      // Slightly darker ambient fill so shadows from Sun & indirect darkness feel natural and grounded
+      // Darker ambient/indirect fill so shadows and unlit zones feel richer and deeper
       const hemiBase = isEmber
-        ? THREE.MathUtils.lerp(0.11, 0.22, occl)
-        : THREE.MathUtils.lerp(0.13, 0.30, Math.max(occl, season.rainFactor * 0.5));
-      this.hemiLight.intensity = hemiBase * THREE.MathUtils.lerp(0.52, 1.0, dayFactor);
+        ? THREE.MathUtils.lerp(0.06, 0.145, occl)
+        : THREE.MathUtils.lerp(0.072, 0.20, Math.max(occl, season.rainFactor * 0.5));
+      this.hemiLight.intensity = hemiBase * THREE.MathUtils.lerp(0.45, 1.0, dayFactor) * (1 - indoor * 0.58);
 
       this.fillLight.color.setHex(isEmber ? 0xd9a874 : 0x8aa8d0);
-      this.fillLight.intensity = isEmber
-        ? 0.025 + occl * 0.03
-        : 0.028 + Math.max(occl, season.rainFactor * 0.6) * 0.055;
+      this.fillLight.intensity =
+        (isEmber
+          ? 0.011 + occl * 0.02
+          : 0.013 + Math.max(occl, season.rainFactor * 0.6) * 0.036) * (1 - indoor * 0.68);
     } else {
       this.keyLight.color.setHex(isEmber ? 0xbecbe0 : 0xc8ddff);
       const moonAlt = Math.max(0, this._moonDir.dot(playerUp));
-      const moonClearInt = THREE.MathUtils.lerp(0.88, 2.08, Math.min(1, moonAlt * 2.0));
+      const moonClearInt = THREE.MathUtils.lerp(0.88, 2.12, Math.min(1, moonAlt * 2.0));
       this.keyLight.intensity = moonClearInt * (0.56 + 0.44 * shadowClarity);
       this.keyLight.shadow.radius = THREE.MathUtils.lerp(1.3, 4.6, occl);
 
       this.hemiLight.color.setHex(isEmber ? 0x2c344a : 0x2d3f62);
       this.hemiLight.groundColor.setHex(isEmber ? 0x161214 : 0x121824);
-      this.hemiLight.intensity = THREE.MathUtils.lerp(0.11, 0.22, occl);
+      this.hemiLight.intensity = THREE.MathUtils.lerp(0.062, 0.145, occl) * (1 - indoor * 0.65);
 
       this.fillLight.color.setHex(0x283a58);
-      this.fillLight.intensity = 0.03 + occl * 0.045;
+      this.fillLight.intensity = (0.015 + occl * 0.028) * (1 - indoor * 0.72);
     }
 
     // Horizon-matched atmospheric fog (warmer golden-dust haze on Solis!)

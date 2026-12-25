@@ -119,52 +119,56 @@ export class PlanetAudioEngine {
     rainFactor = 0,
     windFactor = 0.16,
     isWarmPlanet = false,
+    indoorFactor = 0,
   ): void {
     if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
+    const indoor = Math.max(0, Math.min(1, indoorFactor));
+    const ambVol = 1.0 - indoor * 0.78;
+    const ambFreq = 1.0 - indoor * 0.54;
 
     // Gentle wind swells on Planeta Gatuno; warmer, drier arid desert breeze on Solis
     if (this.windGain && this.windFilter) {
       if (isWarmPlanet) {
         const dryGust = 0.5 + 0.5 * Math.sin(elapsedSec * 0.29) * Math.cos(elapsedSec * 0.14 + 0.7);
-        const warmGain = 0.028 + dryGust * 0.036;
-        const warmFreq = 520 + dryGust * 380;
-        this.windGain.gain.setTargetAtTime(warmGain, now, 0.45);
-        this.windFilter.frequency.setTargetAtTime(warmFreq, now, 0.45);
-        this.windFilter.Q.setTargetAtTime(1.55, now, 0.45);
+        const warmGain = (0.028 + dryGust * 0.036) * ambVol;
+        const warmFreq = (520 + dryGust * 380) * ambFreq;
+        this.windGain.gain.setTargetAtTime(warmGain, now, 0.35);
+        this.windFilter.frequency.setTargetAtTime(warmFreq, now, 0.35);
+        this.windFilter.Q.setTargetAtTime(1.55, now, 0.35);
       } else {
         const gust = 0.5 + 0.5 * Math.sin(elapsedSec * (0.37 + windFactor * 0.45)) * Math.cos(elapsedSec * 0.19);
-        const targetGain = 0.016 + cloudDensity * 0.024 + windFactor * 0.055 + gust * (0.014 + windFactor * 0.032);
-        const targetFreq = 240 + cloudDensity * 180 + windFactor * 300 + gust * 180;
-        this.windGain.gain.setTargetAtTime(targetGain, now, 0.35);
-        this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.35);
-        this.windFilter.Q.setTargetAtTime(0.9, now, 0.35);
+        const targetGain = (0.016 + cloudDensity * 0.024 + windFactor * 0.055 + gust * (0.014 + windFactor * 0.032)) * ambVol;
+        const targetFreq = (240 + cloudDensity * 180 + windFactor * 300 + gust * 180) * ambFreq;
+        this.windGain.gain.setTargetAtTime(targetGain, now, 0.28);
+        this.windFilter.frequency.setTargetAtTime(targetFreq, now, 0.28);
+        this.windFilter.Q.setTargetAtTime(0.9, now, 0.28);
       }
     }
 
     // Soft steady filtered winter rain patter (disabled on arid Solis)
     if (this.rainGain && this.rainFilter) {
       const patter = 0.88 + 0.12 * Math.sin(elapsedSec * 1.9) * Math.cos(elapsedSec * 0.7);
-      const targetRain = !isWarmPlanet && rainFactor > 0.01 ? rainFactor * 0.095 * patter : 0.0001;
-      const targetRainFreq = 1450 + windFactor * 650;
-      this.rainGain.gain.setTargetAtTime(targetRain, now, 0.45);
-      this.rainFilter.frequency.setTargetAtTime(targetRainFreq, now, 0.45);
+      const targetRain = !isWarmPlanet && rainFactor > 0.01 ? rainFactor * 0.095 * patter * ambVol : 0.0001;
+      const targetRainFreq = (1450 + windFactor * 650) * (1.0 - indoor * 0.48);
+      this.rainGain.gain.setTargetAtTime(targetRain, now, 0.32);
+      this.rainFilter.frequency.setTargetAtTime(targetRainFreq, now, 0.32);
     }
 
     if (isWarmPlanet) return; // Distinct dry desert ambience on Solis (no forest birds or rain)
 
-    // Daytime melodic soft birdsong (quiets naturally during winter rain)
+    // Daytime melodic soft birdsong (quieter when indoors)
     if (sunAltitude > 0.04 && rainFactor < 0.45) {
       const birdInterval = 3.2 + cloudDensity * 2.2 + rainFactor * 4.5 + Math.random() * 2.5;
       if (elapsedSec - this.lastBirdTime > birdInterval) {
         this.lastBirdTime = elapsedSec;
-        this.playBirdChirp(sunAltitude);
+        this.playBirdChirp(sunAltitude * ambVol);
       }
     }
 
-    // Dusk & nighttime peaceful crickets (quiets slightly in cold rain)
+    // Dusk & nighttime peaceful crickets (quieter when indoors)
     if (sunAltitude < 0.12 && rainFactor < 0.55) {
-      const nightStrength = Math.max(0.25, Math.min(1, (0.12 - sunAltitude) / 0.35)) * (1 - rainFactor * 0.7);
+      const nightStrength = Math.max(0.25, Math.min(1, (0.12 - sunAltitude) / 0.35)) * (1 - rainFactor * 0.7) * ambVol;
       const cricketInterval = 1.6 + Math.random() * 1.4;
       if (elapsedSec - this.lastCricketTime > cricketInterval) {
         this.lastCricketTime = elapsedSec;
@@ -617,6 +621,47 @@ export class PlanetAudioEngine {
       f.connect(g);
       g.connect(this.masterGain);
       n.start(now, Math.random() * 1.8, 0.16);
+    } else if (surface === 'tile') {
+      // Crisp indoor slate/stone floor paw tap with subtle hollow room echo
+      const tap = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      tap.type = 'triangle';
+      tap.frequency.setValueAtTime(520 * jitter, now);
+      tap.frequency.exponentialRampToValueAtTime(165, now + 0.032);
+      tg.gain.setValueAtTime(vol * 1.15, now);
+      tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      tap.connect(tg);
+      tg.connect(this.masterGain);
+      tap.start(now);
+      tap.stop(now + 0.05);
+
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 2350 * jitter;
+      f.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * 0.92, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+      n.connect(f);
+      f.connect(g);
+      g.connect(this.masterGain);
+      n.start(now, Math.random() * 1.8, 0.048);
+
+      // Subtle short indoor acoustic reflection tail
+      const echo = this.ctx.createOscillator();
+      const eg = this.ctx.createGain();
+      echo.type = 'sine';
+      echo.frequency.setValueAtTime(295 * jitter, now + 0.042);
+      echo.frequency.exponentialRampToValueAtTime(135, now + 0.115);
+      eg.gain.setValueAtTime(0.0001, now);
+      eg.gain.setValueAtTime(vol * 0.30, now + 0.042);
+      eg.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+      echo.connect(eg);
+      eg.connect(this.masterGain);
+      echo.start(now + 0.038);
+      echo.stop(now + 0.14);
     } else if (surface === 'wood') {
       // Warm hollow wooden knock on cat towers
       const osc = this.ctx.createOscillator();
@@ -685,6 +730,150 @@ export class PlanetAudioEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.055);
+  }
+
+  public playDoorToggle(opening: boolean): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    if (opening) {
+      // Handle latch click
+      const click = this.ctx.createOscillator();
+      const cg = this.ctx.createGain();
+      click.type = 'square';
+      click.frequency.setValueAtTime(760, now);
+      click.frequency.exponentialRampToValueAtTime(320, now + 0.035);
+      const clp = this.ctx.createBiquadFilter();
+      clp.type = 'lowpass';
+      clp.frequency.value = 1900;
+      cg.gain.setValueAtTime(0.08, now);
+      cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      click.connect(clp);
+      clp.connect(cg);
+      cg.connect(this.masterGain);
+      click.start(now);
+      click.stop(now + 0.05);
+
+      // Soft wooden hinge creak sweep
+      const creak = this.ctx.createOscillator();
+      const crFilter = this.ctx.createBiquadFilter();
+      const crGain = this.ctx.createGain();
+      creak.type = 'sawtooth';
+      creak.frequency.setValueAtTime(165, now + 0.04);
+      creak.frequency.exponentialRampToValueAtTime(248, now + 0.22);
+      creak.frequency.exponentialRampToValueAtTime(188, now + 0.36);
+      crFilter.type = 'bandpass';
+      crFilter.frequency.setValueAtTime(520, now + 0.04);
+      crFilter.frequency.linearRampToValueAtTime(760, now + 0.26);
+      crFilter.Q.value = 4.2;
+      crGain.gain.setValueAtTime(0.0001, now);
+      crGain.gain.linearRampToValueAtTime(0.095, now + 0.08);
+      crGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+      creak.connect(crFilter);
+      crFilter.connect(crGain);
+      crGain.connect(this.masterGain);
+      creak.start(now + 0.035);
+      creak.stop(now + 0.40);
+    } else {
+      // Solid wooden door close thud + crisp latch snap
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(168, now + 0.08);
+      thud.frequency.exponentialRampToValueAtTime(54, now + 0.24);
+      tg.gain.setValueAtTime(0.0001, now);
+      tg.gain.setValueAtTime(0.22, now + 0.08);
+      tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+      thud.connect(tg);
+      tg.connect(this.masterGain);
+      thud.start(now + 0.07);
+      thud.stop(now + 0.30);
+
+      const snap = this.ctx.createOscillator();
+      const sg = this.ctx.createGain();
+      snap.type = 'square';
+      snap.frequency.setValueAtTime(640, now + 0.09);
+      snap.frequency.exponentialRampToValueAtTime(220, now + 0.14);
+      const slp = this.ctx.createBiquadFilter();
+      slp.type = 'lowpass';
+      slp.frequency.value = 2000;
+      sg.gain.setValueAtTime(0.0001, now);
+      sg.gain.setValueAtTime(0.085, now + 0.09);
+      sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      snap.connect(slp);
+      slp.connect(sg);
+      sg.connect(this.masterGain);
+      snap.start(now + 0.085);
+      snap.stop(now + 0.16);
+
+      if (this.noiseBuffer) {
+        const whoosh = this.ctx.createBufferSource();
+        whoosh.buffer = this.noiseBuffer;
+        const wf = this.ctx.createBiquadFilter();
+        wf.type = 'lowpass';
+        wf.frequency.value = 420;
+        const wg = this.ctx.createGain();
+        wg.gain.setValueAtTime(0.0001, now);
+        wg.gain.linearRampToValueAtTime(0.09, now + 0.06);
+        wg.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+        whoosh.connect(wf);
+        wf.connect(wg);
+        wg.connect(this.masterGain);
+        whoosh.start(now, Math.random() * 1.4, 0.20);
+      }
+    }
+  }
+
+  public playLatchToggle(locked: boolean): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Double metallic bolt slide + lock clack
+    const tones = locked ? [380, 215] : [480, 740];
+    tones.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + idx * 0.055;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const lp = this.ctx.createBiquadFilter();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(f, t0);
+      osc.frequency.exponentialRampToValueAtTime(f * (locked ? 0.65 : 1.18), t0 + 0.05);
+      lp.type = 'lowpass';
+      lp.frequency.value = 2100;
+      gain.gain.setValueAtTime(0.08, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.065);
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.075);
+    });
+  }
+
+  public playKeyChime(taking: boolean): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = taking ? [880, 1320] : [1180, 790];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + idx * 0.065;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t0);
+      gain.gain.setValueAtTime(0.055, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
   }
 
   public dispose(): void {

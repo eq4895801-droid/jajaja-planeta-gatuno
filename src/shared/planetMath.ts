@@ -134,6 +134,19 @@ export interface PlanetShipSpawnData {
   trimColor: string;
 }
 
+export interface PlanetHouseData {
+  id: number;
+  name: string;
+  keyName: string;
+  dir: Vec3Tuple;
+  yaw: number;
+  wallColor: string;
+  trimColor: string;
+  roofColor: string;
+  keyColor: string;
+  keyStyle: 'diamond' | 'round' | 'clover' | 'oval';
+}
+
 // Fast deterministic seeded PRNG (Mulberry32)
 export function createRng(seed: number): () => number {
   let a = seed >>> 0;
@@ -191,6 +204,7 @@ function sphericalFbm(nx: number, ny: number, nz: number): number {
 // Pond center matching original (30, 30) in the North Pole meadow
 export const MAIN_POND_DIR = localNorthToDir(30, 30);
 export const MAIN_POND_ARC_RADIUS = 14.5;
+export const HOUSE_VILLAGE_DIR = localNorthToDir(0, 132);
 
 /**
  * Compute elevation offset above PLANET_RADIUS for any unit direction (nx, ny, nz).
@@ -238,6 +252,14 @@ export function getPlanetElevation(nx: number, ny: number, nz: number): number {
     const pondBase = getPondBaseHeightUnbasin();
     const t = 1 - smoothstep(MAIN_POND_ARC_RADIUS - 3, MAIN_POND_ARC_RADIUS + 7, pondArc);
     h = h * (1 - t) + (pondBase - 1.1) * t;
+  }
+
+  // Gently flatten the open, treeless meadow clearing for the neighborhood of houses
+  const villageDot = dx * HOUSE_VILLAGE_DIR.x + dy * HOUSE_VILLAGE_DIR.y + dz * HOUSE_VILLAGE_DIR.z;
+  const villageArc = Math.acos(Math.max(-1, Math.min(1, villageDot))) * PLANET_RADIUS;
+  if (villageArc < 78) {
+    const flatT = 1 - smoothstep(56, 78, villageArc);
+    h = h * (1 - flatT) + 2.2 * flatT;
   }
 
   return h;
@@ -359,6 +381,7 @@ export function generatePlanetProps(): {
   swings: PlanetSwingData[];
   slideTowers: PlanetSlideTowerData[];
   ships: PlanetShipSpawnData[];
+  houses: PlanetHouseData[];
 } {
   const rng = createRng(20260401);
 
@@ -505,7 +528,60 @@ export function generatePlanetProps(): {
     });
   }
 
-  // Clear-zone helper so NO trees/rocks/potatoes spawn inside or very near playground structures or ships!
+  // Open treeless neighborhood of 4 similar double-sized spacious houses (2 light purple, 2 dark pink)
+  // Placed well south of all slide towers, swings, seesaws, pond & ships on a wide flat meadow at (0, 132)
+  const houses: PlanetHouseData[] = [
+    {
+      id: 0,
+      name: 'Casa Lavanda',
+      keyName: 'Llave Lavanda',
+      dir: localNorthToDir(-25, 112),
+      yaw: Math.PI * 0.5,
+      wallColor: '#c3a8dd', // Morado claro
+      trimColor: '#dfd3ea',
+      roofColor: '#483f52',
+      keyColor: '#e5be58',  // Gold
+      keyStyle: 'diamond',
+    },
+    {
+      id: 1,
+      name: 'Casa Rosa',
+      keyName: 'Llave Rosa',
+      dir: localNorthToDir(25, 112),
+      yaw: -Math.PI * 0.5,
+      wallColor: '#8d3659', // Rosa oscuro
+      trimColor: '#d9c5cd',
+      roofColor: '#3f343c',
+      keyColor: '#d8dee8',  // Silver
+      keyStyle: 'round',
+    },
+    {
+      id: 2,
+      name: 'Casa Lila',
+      keyName: 'Llave Lila',
+      dir: localNorthToDir(-25, 152),
+      yaw: Math.PI * 0.5,
+      wallColor: '#b797d6', // Morado claro
+      trimColor: '#d9cee6',
+      roofColor: '#453c4f',
+      keyColor: '#d68d6c',  // Rose copper
+      keyStyle: 'clover',
+    },
+    {
+      id: 3,
+      name: 'Casa Cereza',
+      keyName: 'Llave Cereza',
+      dir: localNorthToDir(25, 152),
+      yaw: -Math.PI * 0.5,
+      wallColor: '#7a2b4c', // Rosa oscuro
+      trimColor: '#d4bdc6',
+      roofColor: '#382f36',
+      keyColor: '#c9a36b',  // Antique bronze
+      keyStyle: 'oval',
+    },
+  ];
+
+  // Clear-zone helper so NO trees/rocks/potatoes spawn inside or very near playground structures, ships, or houses!
   const isClear = (dir: Vec3Tuple, minGap: number): boolean => {
     // Keep exact spawn clearing clear
     const spawnDot = dir.y;
@@ -538,6 +614,13 @@ export function generatePlanetProps(): {
     for (const sh of ships) {
       const dot = dir.x * sh.dir.x + dir.y * sh.dir.y + dir.z * sh.dir.z;
       if (Math.acos(Math.max(-1, Math.min(1, dot))) * PLANET_RADIUS < 6.8 + minGap) return false;
+    }
+    // Keep the entire double-sized house village clearing completely open and tree-free
+    const vDot = dir.x * HOUSE_VILLAGE_DIR.x + dir.y * HOUSE_VILLAGE_DIR.y + dir.z * HOUSE_VILLAGE_DIR.z;
+    if (Math.acos(Math.max(-1, Math.min(1, vDot))) * PLANET_RADIUS < 64 + minGap) return false;
+    for (const h of houses) {
+      const dot = dir.x * h.dir.x + dir.y * h.dir.y + dir.z * h.dir.z;
+      if (Math.acos(Math.max(-1, Math.min(1, dot))) * PLANET_RADIUS < 25 + minGap) return false;
     }
     return true;
   };
@@ -659,7 +742,7 @@ export function generatePlanetProps(): {
     });
   }
 
-  return { trees, trampolines, towers, rocks, ponds, yarnSpawns, potatoPlants, seesaws, swings, slideTowers, ships };
+  return { trees, trampolines, towers, rocks, ponds, yarnSpawns, potatoPlants, seesaws, swings, slideTowers, ships, houses };
 }
 
 /**
@@ -1023,6 +1106,29 @@ export const PLANET2_SUN_BASE_DIST = 1750; // Closer to the Sun than Planeta Gat
 export const PLANET2_YEAR_SECONDS = SEASON_DURATION_SECONDS * 2; // 2 months total (2 months faster than 4-month Planeta Gatuno!)
 export const PLANET2_DAY_CYCLE_SECONDS = 420; // Slightly brisker warm day/night spin
 
+const SOLIS_UNIQUE_HILLS: ReadonlyArray<{
+  dx: number;
+  dy: number;
+  dz: number;
+  height: number;
+  radius: number;
+  sharpness: number;
+  anisoX: number;
+  anisoY: number;
+  anisoZ: number;
+  ridgeFreq: number;
+  ridgePhase: number;
+}> = [
+  // Seven completely unique, asymmetric tall peaks scattered across Solis
+  { dx: 0.24, dy: 0.86, dz: -0.45, height: 42.0, radius: 0.23, sharpness: 1.75, anisoX: 1.35, anisoY: 0.92, anisoZ: 0.78, ridgeFreq: 19.0, ridgePhase: 0.4 },
+  { dx: -0.78, dy: 0.42, dz: 0.46, height: 36.5, radius: 0.19, sharpness: 2.25, anisoX: 0.80, anisoY: 1.28, anisoZ: 1.15, ridgeFreq: 24.5, ridgePhase: 1.9 },
+  { dx: 0.62, dy: -0.18, dz: 0.76, height: 48.0, radius: 0.26, sharpness: 1.55, anisoX: 1.12, anisoY: 1.48, anisoZ: 0.72, ridgeFreq: 15.0, ridgePhase: 2.7 },
+  { dx: -0.15, dy: -0.74, dz: 0.66, height: 31.0, radius: 0.16, sharpness: 2.65, anisoX: 1.55, anisoY: 0.84, anisoZ: 1.18, ridgeFreq: 28.0, ridgePhase: 0.9 },
+  { dx: 0.88, dy: 0.34, dz: -0.33, height: 27.5, radius: 0.14, sharpness: 1.95, anisoX: 0.74, anisoY: 1.10, anisoZ: 1.42, ridgeFreq: 22.0, ridgePhase: 4.1 },
+  { dx: -0.48, dy: 0.56, dz: -0.68, height: 45.0, radius: 0.21, sharpness: 2.05, anisoX: 1.22, anisoY: 0.76, anisoZ: 1.32, ridgeFreq: 17.5, ridgePhase: 3.3 },
+  { dx: 0.38, dy: -0.82, dz: -0.42, height: 34.0, radius: 0.18, sharpness: 2.40, anisoX: 0.90, anisoY: 1.36, anisoZ: 0.82, ridgeFreq: 26.0, ridgePhase: 5.0 },
+];
+
 export function getPlanet2Elevation(nx: number, ny: number, nz: number): number {
   const len = Math.hypot(nx, ny, nz) || 1;
   const dx = nx / len;
@@ -1035,7 +1141,27 @@ export function getPlanet2Elevation(nx: number, ny: number, nz: number): number 
     Math.cos(dx * 13.5 + dz * 11.2 - dy * 8.1) * 2.6;
   const ridges =
     Math.pow(Math.abs(Math.sin(dx * 2.9 - dz * 2.6) * Math.cos(dy * 3.1 + dx * 2.2)), 1.5) * 22.0;
-  return broad + ridges - 7.5;
+
+  let tallPeaks = 0;
+  for (let i = 0; i < SOLIS_UNIQUE_HILLS.length; i++) {
+    const h = SOLIS_UNIQUE_HILLS[i];
+    const ex = (dx - h.dx) * h.anisoX;
+    const ey = (dy - h.dy) * h.anisoY;
+    const ez = (dz - h.dz) * h.anisoZ;
+    const d2 = ex * ex + ey * ey + ez * ez;
+    const r2 = h.radius * h.radius;
+    if (d2 < r2 * 2.8) {
+      const falloff = Math.exp(-d2 / r2);
+      const shaped = Math.pow(falloff, h.sharpness);
+      const asymCrag =
+        0.86 +
+        0.24 * Math.sin(dx * h.ridgeFreq + dz * h.ridgeFreq * 0.7 + h.ridgePhase) *
+          Math.cos(dy * h.ridgeFreq * 0.85 - dx * 5.0);
+      tallPeaks += h.height * shaped * asymCrag;
+    }
+  }
+
+  return broad + ridges + tallPeaks - 7.5;
 }
 
 export function getPlanet2SurfaceRadius(nx: number, ny: number, nz: number): number {

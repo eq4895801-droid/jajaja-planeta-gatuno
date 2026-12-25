@@ -1823,5 +1823,402 @@ export function createShipSeatTextureSet(maxAnisotropy: number): PlaygroundPBRSe
   return { map, bumpMap, roughnessMap };
 }
 
+/**
+ * Ultra-realistic tileable PBR architectural stucco/plaster wall textures
+ * (neutral luminance so house colors like light purple & dark pink tint faithfully).
+ */
+export function createHouseWallTextures(maxAnisotropy: number): TerrainTextureSet {
+  const size = 512;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const heightField = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const course = (y % 64) < 2 ? -0.10 : 0;
+    const brickShift = (Math.floor(y / 64) % 2) * 64;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const nMacro = tileNoise(u, v, 6);
+      const nMed = tileNoise(u, v, 20);
+      const nFine = tileNoise(u, v, 56);
+      const nMicro = tileNoise(u, v, 128);
+      const vJoint = ((x + brickShift) % 128) < 2 ? -0.05 : 0;
+      const trowel = Math.sin(u * Math.PI * 16 + nMed * 3.5) * 0.035;
+      const h = nMacro * 0.34 + nMed * 0.28 + nFine * 0.22 + nMicro * 0.16 + trowel + course + vJoint;
+      heightField[y * size + x] = h;
+
+      const shade = 0.80 + (h - 0.5) * 0.32;
+      const val = Math.max(115, Math.min(250, Math.round(236 * shade)));
+      const idx = (y * size + x) * 4;
+      img.data[idx] = val;
+      img.data[idx + 1] = Math.max(110, Math.min(248, val - 2));
+      img.data[idx + 2] = Math.max(112, Math.min(250, val));
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const rng = createRng(77123);
+  for (let i = 0; i < 1200; i++) {
+    const px = rng() * size;
+    const py = rng() * size;
+    const pr = 0.6 + rng() * 1.9;
+    ctx.fillStyle =
+      rng() > 0.45
+        ? `rgba(75, 70, 80, ${0.06 + rng() * 0.09})`
+        : `rgba(255, 255, 255, ${0.08 + rng() * 0.10})`;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.lineWidth = 0.8;
+  for (let i = 0; i < 95; i++) {
+    const sx = rng() * size;
+    const sy = rng() * size;
+    const ang = (rng() - 0.5) * 0.9;
+    const len = 18 + rng() * 44;
+    ctx.strokeStyle = `rgba(90, 84, 96, ${0.05 + rng() * 0.07})`;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.quadraticCurveTo(
+      sx + Math.cos(ang) * len * 0.5,
+      sy + Math.sin(ang) * len * 0.5 + (rng() - 0.5) * 8,
+      sx + Math.cos(ang) * len,
+      sy + Math.sin(ang) * len,
+    );
+    ctx.stroke();
+  }
+
+  const normData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const strength = 3.2;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dX = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dY = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const idx = (y * size + x) * 4;
+      normData[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normData[idx + 3] = 255;
+
+      const h = heightField[y * size + x];
+      const roughVal = Math.round(Math.max(175, Math.min(248, 224 - (h - 0.5) * 58)));
+      roughData[idx] = roughVal;
+      roughData[idx + 1] = roughVal;
+      roughData[idx + 2] = roughVal;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const albedoMap = new THREE.CanvasTexture(albedoCanvas);
+  const normalMap = new THREE.DataTexture(normData, size, size);
+  const roughnessMap = new THREE.DataTexture(roughData, size, size);
+  configureRepeat(albedoMap, 4.4, 1.4, maxAnisotropy, true);
+  configureRepeat(normalMap, 4.4, 1.4, maxAnisotropy, false);
+  configureRepeat(roughnessMap, 4.4, 1.4, maxAnisotropy, false);
+  return { albedoMap, normalMap, roughnessMap };
+}
+
+/**
+ * Dark/medium-dark grayish stone/slate tiled house floor PBR textures.
+ */
+export function createHouseFloorTextures(maxAnisotropy: number): TerrainTextureSet {
+  const size = 512;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const heightField = new Float32Array(size * size);
+
+  const tiles = 4;
+  const tilePx = size / tiles;
+  const rngTile = createRng(44109);
+  const tileTint = new Float32Array(tiles * tiles);
+  for (let i = 0; i < tiles * tiles; i++) {
+    tileTint[i] = 0.86 + rngTile() * 0.28;
+  }
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const ty = Math.floor(y / tilePx);
+    const ly = y % tilePx;
+    const inGroutY = ly < 3 || ly >= tilePx - 2;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const tx = Math.floor(x / tilePx);
+      const lx = x % tilePx;
+      const inGroutX = lx < 3 || lx >= tilePx - 2;
+      const isGrout = inGroutX || inGroutY;
+
+      const nMacro = tileNoise(u, v, 8);
+      const nMed = tileNoise(u, v, 24);
+      const nFine = tileNoise(u, v, 64);
+      const vein = Math.pow(Math.abs(Math.sin((u * 9 + v * 6 + nMed * 1.4) * Math.PI)), 8.0) * 0.14;
+      const h = isGrout ? 0.12 : 0.56 + (nMacro - 0.5) * 0.16 + (nMed - 0.5) * 0.12 + (nFine - 0.5) * 0.08 + vein * 0.35;
+      heightField[y * size + x] = h;
+
+      const idx = (y * size + x) * 4;
+      if (isGrout) {
+        img.data[idx] = 48;
+        img.data[idx + 1] = 50;
+        img.data[idx + 2] = 55;
+        img.data[idx + 3] = 255;
+      } else {
+        const tint = tileTint[ty * tiles + tx];
+        const base = (86 + (h - 0.5) * 38) * tint;
+        img.data[idx] = Math.max(46, Math.min(138, Math.round(base * 0.96)));
+        img.data[idx + 1] = Math.max(48, Math.min(142, Math.round(base * 0.99)));
+        img.data[idx + 2] = Math.max(54, Math.min(150, Math.round(base * 1.05)));
+        img.data[idx + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const normData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const strength = 3.8;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dX = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dY = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const idx = (y * size + x) * 4;
+      normData[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normData[idx + 3] = 255;
+
+      const h = heightField[y * size + x];
+      const roughVal = h < 0.25 ? 242 : Math.round(Math.max(115, Math.min(205, 165 - (h - 0.55) * 85)));
+      roughData[idx] = roughVal;
+      roughData[idx + 1] = roughVal;
+      roughData[idx + 2] = roughVal;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const albedoMap = new THREE.CanvasTexture(albedoCanvas);
+  const normalMap = new THREE.DataTexture(normData, size, size);
+  const roughnessMap = new THREE.DataTexture(roughData, size, size);
+  configureRepeat(albedoMap, 10.0, 8.4, maxAnisotropy, true);
+  configureRepeat(normalMap, 10.0, 8.4, maxAnisotropy, false);
+  configureRepeat(roughnessMap, 10.0, 8.4, maxAnisotropy, false);
+  return { albedoMap, normalMap, roughnessMap };
+}
+
+/**
+ * Overlapping slate/shingle roof tile PBR textures (neutral so each house's roofColor tints naturally).
+ */
+export function createHouseRoofTextures(maxAnisotropy: number): TerrainTextureSet {
+  const size = 512;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const heightField = new Float32Array(size * size);
+
+  const rows = 8;
+  const cols = 6;
+  const rowH = size / rows;
+  const colW = size / cols;
+  const rng = createRng(91827);
+  const shingleShade = new Float32Array(rows * cols);
+  for (let i = 0; i < rows * cols; i++) shingleShade[i] = 0.80 + rng() * 0.36;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const row = Math.floor(y / rowH);
+    const ly = (y % rowH) / rowH;
+    const xOffset = (row % 2) * (colW * 0.5);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const sx = (x + xOffset) % size;
+      const col = Math.floor(sx / colW);
+      const lx = sx % colW;
+      const isSeam = lx < 2.5 || lx > colW - 2.5;
+      const isOverlapShadow = ly < 0.08;
+      const nFine = tileNoise(u, v, 48);
+      const nMicro = tileNoise(u, v, 112);
+
+      const slopeH = 0.25 + ly * 0.62;
+      const h = (isSeam ? 0.14 : slopeH) + (nFine - 0.5) * 0.12 + (nMicro - 0.5) * 0.08;
+      heightField[y * size + x] = h;
+
+      const sTone = shingleShade[row * cols + col];
+      let lum = (196 + (nFine - 0.5) * 38) * sTone;
+      if (isOverlapShadow) lum *= 0.48;
+      else if (ly > 0.88) lum *= 1.09;
+      if (isSeam) lum *= 0.42;
+
+      const cVal = Math.max(52, Math.min(242, Math.round(lum)));
+      const idx = (y * size + x) * 4;
+      img.data[idx] = cVal;
+      img.data[idx + 1] = Math.max(48, Math.min(240, cVal - 3));
+      img.data[idx + 2] = Math.max(54, Math.min(244, cVal + 2));
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const normData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const strength = 4.6;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dX = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dY = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const idx = (y * size + x) * 4;
+      normData[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normData[idx + 3] = 255;
+
+      const roughVal = Math.round(Math.max(175, Math.min(245, 224 - (heightField[y * size + x] - 0.5) * 44)));
+      roughData[idx] = roughVal;
+      roughData[idx + 1] = roughVal;
+      roughData[idx + 2] = roughVal;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const albedoMap = new THREE.CanvasTexture(albedoCanvas);
+  const normalMap = new THREE.DataTexture(normData, size, size);
+  const roughnessMap = new THREE.DataTexture(roughData, size, size);
+  configureRepeat(albedoMap, 8.0, 4.6, maxAnisotropy, true);
+  configureRepeat(normalMap, 8.0, 4.6, maxAnisotropy, false);
+  configureRepeat(roughnessMap, 8.0, 4.6, maxAnisotropy, false);
+  return { albedoMap, normalMap, roughnessMap };
+}
+
+/**
+ * Rich varnished walnut hardwood architectural door PBR texture set
+ * (plank seams, vertical grain fibers, subtle dark knots, satin roughness).
+ */
+export function createHouseDoorTextures(maxAnisotropy: number): TerrainTextureSet {
+  const size = 512;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const heightField = new Float32Array(size * size);
+
+  const planks = 6;
+  const plankW = size / planks;
+  const rng = createRng(55213);
+  const plankTone = new Float32Array(planks);
+  const plankPhase = new Float32Array(planks);
+  for (let i = 0; i < planks; i++) {
+    plankTone[i] = 0.86 + rng() * 0.28;
+    plankPhase[i] = rng() * 10;
+  }
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const pIdx = Math.min(planks - 1, Math.floor(x / plankW));
+      const lx = x % plankW;
+      const isSeam = lx < 2.5 || lx > plankW - 2.5;
+      const phase = plankPhase[pIdx];
+
+      const fiber =
+        Math.sin((u * 95 + Math.sin(v * 6.2 + phase) * 1.8) * Math.PI) * 0.5 + 0.5;
+      const ring =
+        Math.sin((Math.hypot((lx / plankW - 0.5) * 2.2, (v - 0.35 - (pIdx % 3) * 0.2) * 1.1) * 18 + phase)) * 0.5 + 0.5;
+      const fine = tileNoise(u, v, 64);
+      const grain = fiber * 0.45 + ring * 0.35 + fine * 0.20;
+      const h = isSeam ? 0.14 : 0.44 + grain * 0.42;
+      heightField[y * size + x] = h;
+
+      const tone = plankTone[pIdx] * (0.78 + grain * 0.34) * (isSeam ? 0.45 : 1.0);
+      const idx = (y * size + x) * 4;
+      img.data[idx] = Math.max(24, Math.min(180, Math.round(108 * tone)));
+      img.data[idx + 1] = Math.max(16, Math.min(130, Math.round(68 * tone)));
+      img.data[idx + 2] = Math.max(12, Math.min(98, Math.round(46 * tone)));
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Subtle dark organic wood knots
+  for (let i = 0; i < 6; i++) {
+    const kx = rng() * size;
+    const ky = rng() * size;
+    const rx = 5 + rng() * 6;
+    const ry = 10 + rng() * 14;
+    ctx.save();
+    ctx.translate(kx, ky);
+    ctx.scale(1, ry / rx);
+    const grad = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
+    grad.addColorStop(0, 'rgba(28, 16, 10, 0.55)');
+    grad.addColorStop(0.55, 'rgba(54, 32, 20, 0.22)');
+    grad.addColorStop(1, 'rgba(54, 32, 20, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const normData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const strength = 3.2;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dX = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dY = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const idx = (y * size + x) * 4;
+      normData[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normData[idx + 3] = 255;
+
+      const h = heightField[y * size + x];
+      const roughVal = h < 0.25 ? 210 : Math.round(Math.max(105, Math.min(182, 152 - (h - 0.55) * 65)));
+      roughData[idx] = roughVal;
+      roughData[idx + 1] = roughVal;
+      roughData[idx + 2] = roughVal;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const albedoMap = new THREE.CanvasTexture(albedoCanvas);
+  const normalMap = new THREE.DataTexture(normData, size, size);
+  const roughnessMap = new THREE.DataTexture(roughData, size, size);
+  configureRepeat(albedoMap, 1.0, 1.0, maxAnisotropy, true);
+  configureRepeat(normalMap, 1.0, 1.0, maxAnisotropy, false);
+  configureRepeat(roughnessMap, 1.0, 1.0, maxAnisotropy, false);
+  return { albedoMap, normalMap, roughnessMap };
+}
+
 
 

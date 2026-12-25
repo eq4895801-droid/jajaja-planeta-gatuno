@@ -10,6 +10,7 @@ import type {
   FriendEntry,
   FruitKind,
   HeldItemState,
+  HouseDoorNetState,
   PlayerNetState,
   QuatTuple,
   SavedPlayerRecord,
@@ -29,6 +30,7 @@ const PLAYER_ID_KEY = 'planeta_gatuno_permanent_player_id';
 const FRIENDS_BACKUP_KEY = 'planeta_gatuno_friends_backup_v1';
 const STATS_BACKUP_KEY = 'planeta_gatuno_stats_backup_v1';
 const LOCAL_RECORD_KEY = 'planeta_gatuno_local_record_v1';
+const HOUSE_KEYS_BACKUP_KEY = 'planeta_gatuno_house_keys_v1';
 
 export interface LocalPlayerCache {
   record: SavedPlayerRecord;
@@ -244,6 +246,30 @@ export function saveStatsBackup(playerId: string, stats: CatStats): void {
   }
 }
 
+export function loadHouseKeysBackup(playerId: string): number[] {
+  try {
+    const raw = localStorage.getItem(HOUSE_KEYS_BACKUP_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    const list = map?.[playerId];
+    if (!Array.isArray(list)) return [];
+    return list.filter((x): x is number => typeof x === 'number' && Number.isInteger(x));
+  } catch {
+    return [];
+  }
+}
+
+export function saveHouseKeysBackup(playerId: string, keys: number[]): void {
+  try {
+    const raw = localStorage.getItem(HOUSE_KEYS_BACKUP_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, number[]>) : {};
+    map[playerId] = Array.from(new Set(keys));
+    localStorage.setItem(HOUSE_KEYS_BACKUP_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export interface MultiplayerCallbacks {
   onWelcome: (data: {
     self: SavedPlayerRecord;
@@ -258,6 +284,7 @@ export interface MultiplayerCallbacks {
     seesaws: SeesawNetState[];
     swings: SwingNetState[];
     ships: ShipNetState[];
+    houses: HouseDoorNetState[];
   }) => void;
   onPlayerJoined: (player: PlayerNetState) => void;
   onPlayerMoved: (player: Omit<PlayerNetState, 'dna'>) => void;
@@ -329,6 +356,8 @@ export interface MultiplayerCallbacks {
     seatIdx?: number;
     message?: string;
   }) => void;
+  onHouseUpdated: (house: HouseDoorNetState) => void;
+  onHouseKeysUpdated: (houseKeys: number[]) => void;
   onConnectionChange: (connected: boolean) => void;
   onSessionReplaced?: () => void;
 }
@@ -394,6 +423,7 @@ export class MultiplayerClient {
           seesaws: msg.seesaws || [],
           swings: msg.swings || [],
           ships: msg.ships || [],
+          houses: msg.houses || [],
         });
       } else if (msg.type === 'player:joined') {
         this.callbacks.onPlayerJoined(msg.player);
@@ -443,6 +473,10 @@ export class MultiplayerClient {
         this.callbacks.onShipUpdated(msg.ship);
       } else if (msg.type === 'ship:seat_result') {
         this.callbacks.onShipSeatResult(msg);
+      } else if (msg.type === 'house:updated') {
+        this.callbacks.onHouseUpdated(msg.house);
+      } else if (msg.type === 'player:house_keys_updated') {
+        this.callbacks.onHouseKeysUpdated(msg.houseKeys);
       }
     };
 
@@ -602,6 +636,22 @@ export class MultiplayerClient {
     isInSpace: boolean;
   }): void {
     this.send({ type: 'ship:update', ...payload });
+  }
+
+  public toggleHouseDoor(houseId: number, door: 'front' | 'left' | 'right'): void {
+    this.send({ type: 'house:door_toggle', houseId, door });
+  }
+
+  public toggleHouseLock(houseId: number, isInside = false): void {
+    this.send({ type: 'house:lock_toggle', houseId, isInside });
+  }
+
+  public takeHouseKey(houseId: number): void {
+    this.send({ type: 'house:take_key', houseId });
+  }
+
+  public returnHouseKey(houseId: number): void {
+    this.send({ type: 'house:return_key', houseId });
   }
 
   public sendSaveBeacon(
