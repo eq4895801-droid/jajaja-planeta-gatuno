@@ -749,6 +749,81 @@ export default function App() {
           </div>
         )}
 
+      {/* Nearby Solis Unicorn Info Card + Mount Button */}
+      {hud.nearbyUnicorn && !hud.playgroundUI.ridingShip && !hud.ridingUnicorn && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
+          <div className="hud-surface px-4 py-2 rounded-2xl shadow-xl text-white flex items-center gap-3 max-w-[92vw]">
+            <span
+              className="w-4 h-4 rounded-full border border-white/60 shrink-0"
+              style={{
+                background: `linear-gradient(135deg, ${hud.nearbyUnicorn.coatColor} 50%, ${hud.nearbyUnicorn.maneColor} 50%)`,
+              }}
+            />
+            <div className="flex flex-col leading-tight">
+              <div className="flex items-center gap-1.5 text-sm font-semibold">
+                <span>{hud.nearbyUnicorn.name}</span>
+                <span className="text-xs text-white/80">
+                  {hud.nearbyUnicorn.gender === 'male' ? '♂' : '♀'} · {hud.nearbyUnicorn.stage}
+                </span>
+                {hud.nearbyUnicorn.isTwin && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-300/25 text-amber-100">
+                    Gemelo
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-white/80 flex flex-wrap gap-x-2">
+                {hud.nearbyUnicorn.growthPct < 100 && (
+                  <span>Crecimiento: {hud.nearbyUnicorn.growthPct}%</span>
+                )}
+                {hud.nearbyUnicorn.isPregnant && (
+                  <span className="text-pink-200 font-medium">
+                    Embarazo: {hud.nearbyUnicorn.pregnancyPct}% ({hud.nearbyUnicorn.hoursUntilBirth}h rest.)
+                  </span>
+                )}
+                {hud.nearbyUnicorn.motherName && hud.nearbyUnicorn.fatherName && (
+                  <span>Padres: {hud.nearbyUnicorn.motherName} & {hud.nearbyUnicorn.fatherName}</span>
+                )}
+                {hud.nearbyUnicorn.offspringCount > 0 && (
+                  <span>Crías: {hud.nearbyUnicorn.offspringCount}</span>
+                )}
+              </div>
+            </div>
+            {hud.nearbyUnicorn.canMount && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.mountNearestUnicorn()}
+                className="ml-1 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/90 hover:bg-amber-400 active:scale-95 text-slate-950 shadow-lg transition-all whitespace-nowrap cursor-pointer"
+              >
+                Montar <span className="ml-0.5 text-[10px] opacity-75">[E]</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Active Unicorn Riding Controls */}
+      {hud.ridingUnicorn && !hud.playgroundUI.ridingShip && !hud.isFainted && (
+        <div className="fixed bottom-32 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 flex-wrap justify-center max-w-[94vw]">
+          <div className="hud-surface px-3 py-2 rounded-xl text-xs font-semibold text-amber-100 whitespace-nowrap">
+            Montando a {hud.ridingUnicorn.name} {hud.ridingUnicorn.gender === 'male' ? '♂' : '♀'}
+          </div>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.callUnicornVoice()}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500/90 hover:bg-amber-400 text-slate-950 shadow-xl transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Voz
+          </button>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.dismountUnicorn()}
+            className="hud-surface hover:bg-white/25 px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-xl transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Bajar
+          </button>
+        </div>
+      )}
+
       {/* House Interactions (Doors: Abrir/Cerrar/Con seguro, Interior Latch: Poner seguro/Quitar seguro, Key: Tomar/Dejar llave) */}
       {hud.houseUI &&
         !hud.isClimbingTree &&

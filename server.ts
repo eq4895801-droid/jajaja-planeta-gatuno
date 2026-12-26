@@ -42,6 +42,19 @@ import {
   normalizeTuple,
 } from './src/shared/planetMath.ts';
 import { generateCatMorphology, pickUniqueGenderedName } from './src/shared/catMorphology.ts';
+import {
+  SOLIS_HERD_CENTER_DIR,
+  UNICORN_MALE_COOLDOWN_MS,
+  UNICORN_MAX_HERD,
+  UNICORN_POST_BIRTH_COOLDOWN_MS,
+  UNICORN_PREGNANCY_MS,
+  UNICORN_TWIN_CHANCE,
+  breedUnicornDNA,
+  createFoundingUnicorns,
+  getSolisTangentPoint,
+  isUnicornMature,
+  type UnicornNetState,
+} from './src/shared/unicornGenetics.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -59,6 +72,7 @@ interface PersistedWorldData {
   players: Record<string, SavedPlayerRecord>;
   chatHistory: ChatMessage[];
   legacyMorphologyCleared?: boolean;
+  unicorns?: UnicornNetState[];
 }
 
 function createDefaultStats(): CatStats {
@@ -232,6 +246,29 @@ function loadWorldData(): PersistedWorldData {
           players,
           chatHistory: Array.isArray(parsed.chatHistory) ? parsed.chatHistory.slice(-60) : [],
           legacyMorphologyCleared: true,
+          unicorns: (() => {
+            const loaded = Array.isArray(parsed.unicorns) && parsed.unicorns.length >= 6
+              ? (parsed.unicorns as UnicornNetState[])
+              : createFoundingUnicorns(Date.now());
+            const founderStyles: Record<string, UnicornNetState['dna']['coatTextureStyle']> = {
+              uni_founder_m1: 'silk_satin',
+              uni_founder_m2: 'velvet_short',
+              uni_founder_m3: 'coarse_wild',
+              uni_founder_f1: 'pearled_fine',
+              uni_founder_f2: 'frost_gloss',
+              uni_founder_f3: 'wavy_plush',
+            };
+            const allStyles: Array<NonNullable<UnicornNetState['dna']['coatTextureStyle']>> = [
+              'velvet_short', 'silk_satin', 'coarse_wild', 'wavy_plush', 'frost_gloss', 'pearled_fine',
+            ];
+            for (const u of loaded) {
+              if (!u.dna.coatTextureStyle) {
+                u.dna.coatTextureStyle = founderStyles[u.id] || allStyles[Math.abs(u.dna.seed) % allStyles.length];
+              }
+              u.riderId = null;
+            }
+            return loaded;
+          })(),
         };
       }
     }
@@ -254,6 +291,7 @@ function loadWorldData(): PersistedWorldData {
     players: {},
     chatHistory: [],
     legacyMorphologyCleared: true,
+    unicorns: createFoundingUnicorns(Date.now()),
   };
 }
 
@@ -648,6 +686,25 @@ function removePlayerFromPlayground(playerId: string): void {
     }
   }
   removePlayerFromShips(playerId);
+  removePlayerFromUnicorns(playerId);
+}
+
+function removePlayerFromUnicorns(playerId: string): void {
+  const herd = worldData.unicorns;
+  if (!herd) return;
+  let changed = false;
+  for (const u of herd) {
+    if (u.riderId === playerId) {
+      u.riderId = null;
+      u.speed = 0;
+      u.behavior = 'idle';
+      u.behaviorTimer = 3.5;
+      changed = true;
+    }
+  }
+  if (changed) {
+    broadcast({ type: 'unicorn:sync', unicorns: herd });
+  }
 }
 
 // Active WebSocket connections in the SINGLE global multiplayer server
@@ -916,6 +973,7 @@ async function startServer(): Promise<void> {
           swings: Array.from(swings.values()),
           ships: Array.from(ships.values()),
           houses: Array.from(houses.values()),
+          unicorns: worldData.unicorns || [],
         });
 
         // Notify everyone else immediately & broadcast reconciled roster so nobody is ever missed
@@ -1594,6 +1652,58 @@ async function startServer(): Promise<void> {
         scheduleSave();
         sendJson(ws, { type: 'player:house_keys_updated', houseKeys: cur });
         broadcast({ type: 'house:updated', house: h });
+      } else if (msg.type === 'unicorn:mount') {
+        const herd = worldData.unicorns;
+        if (!herd) return;
+        const target = herd.find((u) => u.id === msg.unicornId);
+        if (!target) {
+          sendJson(ws, { type: 'unicorn:mount_result', ok: false, unicornId: msg.unicornId, message: 'No se encontró ese unicornio.' });
+          return;
+        }
+        if (target.riderId && target.riderId !== joinedPlayerId) {
+          sendJson(ws, { type: 'unicorn:mount_result', ok: false, unicornId: msg.unicornId, message: 'Otro gato ya va montado en este unicornio.' });
+          return;
+        }
+        removePlayerFromPlayground(joinedPlayerId);
+        target.riderId = joinedPlayerId;
+        target.speed = 0;
+        target.behavior = 'idle';
+        target.behaviorTimer = 6;
+        // Drop active courtship pairing if one partner gets ridden
+        for (const [key, pair] of unicornCourtPairs.entries()) {
+          if (pair.maleId === target.id || pair.femaleId === target.id) {
+            unicornCourtPairs.delete(key);
+          }
+        }
+        sendJson(ws, { type: 'unicorn:mount_result', ok: true, unicornId: target.id });
+        broadcast({ type: 'unicorn:voice', unicornId: target.id, kind: 'call' });
+        broadcast({ type: 'unicorn:sync', unicorns: herd });
+      } else if (msg.type === 'unicorn:dismount') {
+        removePlayerFromUnicorns(joinedPlayerId);
+      } else if (msg.type === 'unicorn:ride_input') {
+        const herd = worldData.unicorns;
+        if (!herd) return;
+        const target = herd.find((u) => u.id === msg.unicornId);
+        if (!target || target.riderId !== joinedPlayerId) return;
+        if (
+          !msg.dir ||
+          !Number.isFinite(msg.dir.x) ||
+          !Number.isFinite(msg.dir.y) ||
+          !Number.isFinite(msg.dir.z) ||
+          !Number.isFinite(msg.yaw) ||
+          !Number.isFinite(msg.speed)
+        ) {
+          return;
+        }
+        const nDir = normalizeTuple(msg.dir.x, msg.dir.y, msg.dir.z);
+        const surfR = getPlanet2SurfaceRadius(nDir.x, nDir.y, nDir.z);
+        target.dir = nDir;
+        target.targetDir = nDir;
+        target.pos = { x: nDir.x * surfR, y: nDir.y * surfR, z: nDir.z * surfR };
+        target.yaw = msg.yaw;
+        target.speed = Math.max(0, Math.min(14.5, msg.speed));
+        target.behavior = msg.behavior === 'trot' ? 'trot' : msg.behavior === 'walk' ? 'walk' : 'idle';
+        target.behaviorTimer = 4;
       }
     });
 
@@ -1802,6 +1912,362 @@ async function startServer(): Promise<void> {
       }
     }
   }, 50);
+
+  // Authoritative Solis Unicorn Herd simulation (roaming, grazing, courtship, 24h pregnancy, twins, 24h growth)
+  if (!Array.isArray(worldData.unicorns) || worldData.unicorns.length === 0) {
+    worldData.unicorns = createFoundingUnicorns(Date.now());
+    flushSaveNow();
+  }
+  const unicornCourtPairs = new Map<string, { maleId: string; femaleId: string; startMs: number }>();
+  let unicornTickCount = 0;
+
+  const dotVec = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) =>
+    a.x * b.x + a.y * b.y + a.z * b.z;
+
+  const stepDirToward = (
+    cur: { x: number; y: number; z: number },
+    tgt: { x: number; y: number; z: number },
+    maxArcMeters: number,
+  ) => {
+    const d = Math.max(-1, Math.min(1, dotVec(cur, tgt)));
+    const ang = Math.acos(d);
+    if (ang < 1e-4) return cur;
+    const stepAng = Math.min(ang, maxArcMeters / PLANET2_RADIUS);
+    const t = stepAng / ang;
+    return normalizeTuple(
+      cur.x + (tgt.x - cur.x) * t,
+      cur.y + (tgt.y - cur.y) * t,
+      cur.z + (tgt.z - cur.z) * t,
+    );
+  };
+
+  const dirToHeadingYaw = (
+    up: { x: number; y: number; z: number },
+    moveDir: { x: number; y: number; z: number },
+  ): number => {
+    const ref = Math.abs(up.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
+    let ex = ref.y * up.z - ref.z * up.y;
+    let ey = ref.z * up.x - ref.x * up.z;
+    let ez = ref.x * up.y - ref.y * up.x;
+    const el = Math.hypot(ex, ey, ez) || 1;
+    ex /= el; ey /= el; ez /= el;
+    const nx = up.y * ez - up.z * ey;
+    const ny = up.z * ex - up.x * ez;
+    const nz = up.x * ey - up.y * ex;
+    const lx = dotVec(moveDir, { x: ex, y: ey, z: ez });
+    const lz = dotVec(moveDir, { x: nx, y: ny, z: nz });
+    return Math.atan2(lx, lz);
+  };
+
+  setInterval(() => {
+    const herd = worldData.unicorns!;
+    const nowMs = Date.now();
+    const dt = 0.5;
+    unicornTickCount++;
+    let shouldSave = false;
+
+    const byId = new Map<string, UnicornNetState>();
+    const usedUnicornNames = new Set<string>();
+    for (const u of herd) {
+      byId.set(u.id, u);
+      usedUnicornNames.add(u.dna.name.toLowerCase());
+    }
+
+    // 1. Check births (exact 24h pregnancy dueAt!)
+    const newFoals: UnicornNetState[] = [];
+    for (const mom of herd) {
+      if (!mom.pregnancy || nowMs < mom.pregnancy.dueAt) continue;
+      const preg = mom.pregnancy;
+      mom.pregnancy = null;
+      mom.breedCooldownUntil = nowMs + UNICORN_POST_BIRTH_COOLDOWN_MS;
+      shouldSave = true;
+
+      const room = UNICORN_MAX_HERD - (herd.length + newFoals.length);
+      if (room <= 0) continue;
+
+      const isTwins = room >= 2 && Math.random() < UNICORN_TWIN_CHANCE;
+      const count = isTwins ? 2 : 1;
+      const batchFoals: UnicornNetState[] = [];
+      const twinIds = [
+        `uni_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+        `uni_${nowMs}_${Math.random().toString(36).slice(2, 7)}_b`,
+      ];
+
+      for (let k = 0; k < count; k++) {
+        const gender = Math.random() < 0.5 ? 'male' : 'female';
+        const seed = ((nowMs ^ (mom.dna.seed * 31) ^ (preg.fatherDNA.seed * 17) ^ (k * 9973)) >>> 0);
+        const foalDNA = breedUnicornDNA(mom.dna, preg.fatherDNA, gender, usedUnicornNames, seed, isTwins);
+        foalDNA.motherId = mom.id;
+        foalDNA.fatherId = preg.fatherId;
+        foalDNA.twinSiblingId = isTwins ? twinIds[1 - k] : null;
+        usedUnicornNames.add(foalDNA.name.toLowerCase());
+
+        const offset = getSolisTangentPoint(mom.dir, (k === 0 ? 1 : -1) * 2.4, -1.6 + k * 0.8);
+        const foal: UnicornNetState = {
+          id: twinIds[k],
+          dna: foalDNA,
+          bornAt: nowMs,
+          isFounder: false,
+          pos: offset.pos,
+          dir: offset.dir,
+          yaw: mom.yaw + (k === 0 ? 0.25 : -0.25),
+          speed: 0,
+          behavior: 'follow_mom',
+          targetDir: mom.dir,
+          behaviorTimer: 4,
+          pregnancy: null,
+          breedCooldownUntil: nowMs,
+          lastVoiceAt: nowMs,
+          offspringCount: 0,
+        };
+        batchFoals.push(foal);
+        newFoals.push(foal);
+      }
+
+      mom.offspringCount += batchFoals.length;
+      const dad = byId.get(preg.fatherId);
+      if (dad) dad.offspringCount += batchFoals.length;
+
+      broadcast({
+        type: 'unicorn:born',
+        foals: batchFoals,
+        motherName: mom.dna.name,
+        fatherName: preg.fatherName,
+        isTwins,
+      });
+      broadcast({ type: 'unicorn:voice', unicornId: mom.id, kind: 'birth' });
+    }
+
+    if (newFoals.length > 0) {
+      herd.push(...newFoals);
+      for (const f of newFoals) byId.set(f.id, f);
+      flushSaveNow();
+    }
+
+    // 2. Random courtship pairing between mature males & available mature females
+    if (herd.length < UNICORN_MAX_HERD) {
+      const busyIds = new Set<string>();
+      for (const pair of unicornCourtPairs.values()) {
+        busyIds.add(pair.maleId);
+        busyIds.add(pair.femaleId);
+      }
+
+      const readyMales = herd.filter(
+        (u) =>
+          u.dna.gender === 'male' &&
+          !u.riderId &&
+          isUnicornMature(u, nowMs) &&
+          nowMs >= u.breedCooldownUntil &&
+          !busyIds.has(u.id),
+      );
+      const readyFemales = herd.filter(
+        (u) =>
+          u.dna.gender === 'female' &&
+          !u.riderId &&
+          isUnicornMature(u, nowMs) &&
+          !u.pregnancy &&
+          nowMs >= u.breedCooldownUntil &&
+          !busyIds.has(u.id),
+      );
+
+      if (readyMales.length > 0 && readyFemales.length > 0 && Math.random() < 0.08) {
+        const male = readyMales[Math.floor(Math.random() * readyMales.length)];
+        const female = readyFemales[Math.floor(Math.random() * readyFemales.length)];
+        const key = `${male.id}:${female.id}`;
+        unicornCourtPairs.set(key, { maleId: male.id, femaleId: female.id, startMs: nowMs });
+        male.behavior = 'court';
+        female.behavior = 'court';
+        broadcast({ type: 'unicorn:voice', unicornId: male.id, kind: 'court' });
+      }
+    }
+
+    // Advance active courtships -> conceive for exact 1 day (24h)!
+    for (const [key, pair] of unicornCourtPairs.entries()) {
+      const male = byId.get(pair.maleId);
+      const female = byId.get(pair.femaleId);
+      if (!male || !female || female.pregnancy) {
+        unicornCourtPairs.delete(key);
+        continue;
+      }
+      const d = Math.max(-1, Math.min(1, dotVec(male.dir, female.dir)));
+      const distM = Math.acos(d) * PLANET2_RADIUS;
+      male.targetDir = female.dir;
+      female.targetDir = male.dir;
+
+      if (distM > 5.2) {
+        male.behavior = 'trot';
+        male.speed = 6.2;
+        female.behavior = 'walk';
+        female.speed = 1.6;
+      } else {
+        male.behavior = 'court';
+        female.behavior = 'court';
+        male.speed = 0;
+        female.speed = 0;
+        male.yaw = dirToHeadingYaw(male.dir, {
+          x: female.dir.x - male.dir.x,
+          y: female.dir.y - male.dir.y,
+          z: female.dir.z - male.dir.z,
+        });
+        female.yaw = dirToHeadingYaw(female.dir, {
+          x: male.dir.x - female.dir.x,
+          y: male.dir.y - female.dir.y,
+          z: male.dir.z - female.dir.z,
+        });
+        if (nowMs - pair.startMs > 8500) {
+          female.pregnancy = {
+            fatherId: male.id,
+            fatherName: male.dna.name,
+            fatherDNA: male.dna,
+            conceivedAt: nowMs,
+            dueAt: nowMs + UNICORN_PREGNANCY_MS,
+          };
+          male.breedCooldownUntil = nowMs + UNICORN_MALE_COOLDOWN_MS;
+          male.behavior = 'idle';
+          female.behavior = 'graze';
+          male.behaviorTimer = 5;
+          female.behaviorTimer = 7;
+          unicornCourtPairs.delete(key);
+          shouldSave = true;
+          broadcast({ type: 'unicorn:voice', unicornId: female.id, kind: 'court' });
+        }
+      }
+    }
+
+    // 3. Natural herd locomotion, grazing, resting & foal following
+    for (const u of herd) {
+      if (u.riderId) {
+        // Ridden unicorns are controlled live by their rider
+        continue;
+      }
+      const inCourt = Array.from(unicornCourtPairs.values()).some(
+        (p) => p.maleId === u.id || p.femaleId === u.id,
+      );
+      if (!inCourt) {
+        u.behaviorTimer -= dt;
+        const isFoal = !isUnicornMature(u, nowMs);
+        const mom = isFoal && u.dna.motherId ? byId.get(u.dna.motherId) : null;
+
+        if (mom) {
+          const dMom = Math.acos(Math.max(-1, Math.min(1, dotVec(u.dir, mom.dir)))) * PLANET2_RADIUS;
+          if (dMom > 6.5) {
+            u.behavior = dMom > 14 ? 'trot' : 'follow_mom';
+            u.targetDir = mom.dir;
+            u.speed = dMom > 14 ? 5.8 : 2.8;
+          } else if (u.behaviorTimer <= 0) {
+            const roll = Math.random();
+            if (roll < 0.35) {
+              u.behavior = 'graze';
+              u.speed = 0;
+              u.behaviorTimer = 5 + Math.random() * 6;
+            } else if (roll < 0.65) {
+              u.behavior = 'idle';
+              u.speed = 0;
+              u.behaviorTimer = 4 + Math.random() * 5;
+            } else if (roll < 0.85) {
+              const p = getSolisTangentPoint(mom.dir, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10);
+              u.behavior = 'walk';
+              u.targetDir = p.dir;
+              u.speed = 2.4;
+              u.behaviorTimer = 4 + Math.random() * 4;
+            } else {
+              u.behavior = 'rest';
+              u.speed = 0;
+              u.behaviorTimer = 8 + Math.random() * 8;
+            }
+          }
+        } else if (u.behaviorTimer <= 0) {
+          const roll = Math.random();
+          const isPregnant = Boolean(u.pregnancy);
+          if (roll < u.dna.animation.grazeHabit * 0.62) {
+            u.behavior = 'graze';
+            u.speed = 0;
+            u.behaviorTimer = 7 + Math.random() * 9;
+          } else if (roll < 0.72) {
+            // Roam naturally within the lush sunlit Solis herd plain (~52m radius)
+            const ang = Math.random() * Math.PI * 2;
+            const dist = 10 + Math.random() * 42;
+            const p = getSolisTangentPoint(SOLIS_HERD_CENTER_DIR, Math.cos(ang) * dist, Math.sin(ang) * dist);
+            u.behavior = !isPregnant && Math.random() < u.dna.animation.pranceSpirit * 0.45 ? 'trot' : 'walk';
+            u.targetDir = p.dir;
+            u.speed = u.behavior === 'trot' ? 5.6 + Math.random() * 1.4 : 2.3 + Math.random() * 0.9;
+            u.behaviorTimer = 6 + Math.random() * 8;
+          } else if (roll < (isPregnant ? 0.90 : 0.84)) {
+            u.behavior = 'rest';
+            u.speed = 0;
+            u.behaviorTimer = 9 + Math.random() * 9;
+          } else {
+            u.behavior = 'idle';
+            u.speed = 0;
+            u.behaviorTimer = 5 + Math.random() * 6;
+          }
+        }
+      }
+
+      if (u.speed > 0.1) {
+        const dToTgt = Math.acos(Math.max(-1, Math.min(1, dotVec(u.dir, u.targetDir)))) * PLANET2_RADIUS;
+        if (dToTgt < 1.8) {
+          u.speed = 0;
+          if (!inCourt) u.behavior = 'graze';
+          u.behaviorTimer = 5 + Math.random() * 5;
+        } else {
+          const prevDir = u.dir;
+          u.dir = stepDirToward(u.dir, u.targetDir, u.speed * dt);
+          const r = getPlanet2SurfaceRadius(u.dir.x, u.dir.y, u.dir.z);
+          u.pos = { x: u.dir.x * r, y: u.dir.y * r, z: u.dir.z * r };
+          u.yaw = dirToHeadingYaw(u.dir, {
+            x: u.dir.x - prevDir.x,
+            y: u.dir.y - prevDir.y,
+            z: u.dir.z - prevDir.z,
+          });
+        }
+      }
+
+      // Occasional soft ambient unicorn whinny/nicker
+      if (nowMs - u.lastVoiceAt > 24_000 + (u.dna.seed % 18_000) && Math.random() < 0.045) {
+        u.lastVoiceAt = nowMs;
+        broadcast({ type: 'unicorn:voice', unicornId: u.id, kind: 'call' });
+      }
+    }
+
+    // 4. Gentle physical unicorn-to-unicorn separation so unicorns never overlap
+    for (let i = 0; i < herd.length; i++) {
+      const a = herd[i];
+      for (let j = i + 1; j < herd.length; j++) {
+        const b = herd[j];
+        const dx = b.dir.x - a.dir.x;
+        const dy = b.dir.y - a.dir.y;
+        const dz = b.dir.z - a.dir.z;
+        const chordSq = dx * dx + dy * dy + dz * dz;
+        const dMeters = Math.sqrt(chordSq) * PLANET2_RADIUS;
+        const minDist = 2.9 * ((a.dna.morphology.heightScale + b.dna.morphology.heightScale) * 0.5);
+        if (dMeters < minDist) {
+          const safeLen = Math.sqrt(chordSq) || 1e-4;
+          const nx = dx / safeLen;
+          const ny = dy / safeLen;
+          const nz = dz / safeLen;
+          const pushArc = ((minDist - dMeters) * 0.5) / PLANET2_RADIUS;
+          if (!a.riderId) {
+            a.dir = normalizeTuple(a.dir.x - nx * pushArc, a.dir.y - ny * pushArc, a.dir.z - nz * pushArc);
+            const ra = getPlanet2SurfaceRadius(a.dir.x, a.dir.y, a.dir.z);
+            a.pos = { x: a.dir.x * ra, y: a.dir.y * ra, z: a.dir.z * ra };
+          }
+          if (!b.riderId) {
+            b.dir = normalizeTuple(b.dir.x + nx * pushArc, b.dir.y + ny * pushArc, b.dir.z + nz * pushArc);
+            const rb = getPlanet2SurfaceRadius(b.dir.x, b.dir.y, b.dir.z);
+            b.pos = { x: b.dir.x * rb, y: b.dir.y * rb, z: b.dir.z * rb };
+          }
+        }
+      }
+    }
+
+    if (shouldSave || unicornTickCount % 60 === 0) {
+      scheduleSave();
+    }
+    if (activeSessions.size > 0) {
+      broadcast({ type: 'unicorn:sync', unicorns: herd });
+    }
+  }, 500);
 
   // Periodic heartbeat & stale-socket pruning so online counts stay 100% accurate
   setInterval(() => {

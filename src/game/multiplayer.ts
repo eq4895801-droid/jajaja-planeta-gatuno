@@ -23,6 +23,7 @@ import type {
   WorldClockState,
   YarnBallNetState,
 } from '../shared/types';
+import type { UnicornNetState } from '../shared/unicornGenetics';
 import { createRng } from '../shared/planetMath';
 import { generateCatMorphology, pickUniqueGenderedName } from '../shared/catMorphology';
 
@@ -285,6 +286,7 @@ export interface MultiplayerCallbacks {
     swings: SwingNetState[];
     ships: ShipNetState[];
     houses: HouseDoorNetState[];
+    unicorns: UnicornNetState[];
   }) => void;
   onPlayerJoined: (player: PlayerNetState) => void;
   onPlayerMoved: (player: Omit<PlayerNetState, 'dna'>) => void;
@@ -358,6 +360,10 @@ export interface MultiplayerCallbacks {
   }) => void;
   onHouseUpdated: (house: HouseDoorNetState) => void;
   onHouseKeysUpdated: (houseKeys: number[]) => void;
+  onUnicornsSync?: (unicorns: UnicornNetState[]) => void;
+  onUnicornBorn?: (payload: { foals: UnicornNetState[]; motherName: string; fatherName: string; isTwins: boolean }) => void;
+  onUnicornVoice?: (unicornId: string, kind: 'call' | 'court' | 'birth') => void;
+  onUnicornMountResult?: (payload: { ok: boolean; unicornId: string; message?: string }) => void;
   onConnectionChange: (connected: boolean) => void;
   onSessionReplaced?: () => void;
 }
@@ -424,6 +430,7 @@ export class MultiplayerClient {
           swings: msg.swings || [],
           ships: msg.ships || [],
           houses: msg.houses || [],
+          unicorns: msg.unicorns || [],
         });
       } else if (msg.type === 'player:joined') {
         this.callbacks.onPlayerJoined(msg.player);
@@ -477,6 +484,14 @@ export class MultiplayerClient {
         this.callbacks.onHouseUpdated(msg.house);
       } else if (msg.type === 'player:house_keys_updated') {
         this.callbacks.onHouseKeysUpdated(msg.houseKeys);
+      } else if (msg.type === 'unicorn:sync') {
+        this.callbacks.onUnicornsSync?.(msg.unicorns);
+      } else if (msg.type === 'unicorn:born') {
+        this.callbacks.onUnicornBorn?.(msg);
+      } else if (msg.type === 'unicorn:voice') {
+        this.callbacks.onUnicornVoice?.(msg.unicornId, msg.kind);
+      } else if (msg.type === 'unicorn:mount_result') {
+        this.callbacks.onUnicornMountResult?.(msg);
       }
     };
 
@@ -652,6 +667,25 @@ export class MultiplayerClient {
 
   public returnHouseKey(houseId: number): void {
     this.send({ type: 'house:return_key', houseId });
+  }
+
+  public mountUnicorn(unicornId: string): void {
+    this.send({ type: 'unicorn:mount', unicornId });
+  }
+
+  public dismountUnicorn(): void {
+    this.send({ type: 'unicorn:dismount' });
+  }
+
+  public sendUnicornRideInput(payload: {
+    unicornId: string;
+    pos: Vec3Tuple;
+    dir: Vec3Tuple;
+    yaw: number;
+    speed: number;
+    behavior: 'idle' | 'walk' | 'trot';
+  }): void {
+    this.send({ type: 'unicorn:ride_input', ...payload });
   }
 
   public sendSaveBeacon(

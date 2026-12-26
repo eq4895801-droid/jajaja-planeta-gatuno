@@ -1,4 +1,5 @@
 import type { CatGender, CatVoiceDNA, SurfaceType } from '../shared/types';
+import type { UnicornVoiceDNA } from '../shared/unicornGenetics';
 
 /**
  * 100% Procedural Web Audio Engine:
@@ -874,6 +875,148 @@ export class PlanetAudioEngine {
       osc.start(t0);
       osc.stop(t0 + 0.24);
     });
+  }
+
+  /**
+   * Plays a unique procedural unicorn voice (gentle whinny/nicker/melodic call + soft crystalline shimmer)
+   * scaled by foal growth age (young foals sound higher & lighter) and attenuated by 3D distance.
+   */
+  public playUnicornVoice(
+    voice: UnicornVoiceDNA,
+    growthProgress: number,
+    distance: number,
+    kind: 'call' | 'court' | 'birth' = 'call',
+  ): void {
+    if (!this.enabled || distance > 85) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const distAtt = Math.max(0.03, Math.pow(1 - distance / 85, 1.55));
+    const foalShift = 1 + (1 - Math.max(0, Math.min(1, growthProgress))) * 0.56;
+    const baseF = voice.basePitchHz * foalShift * (kind === 'birth' ? 1.18 : 1.0);
+    const dur = voice.durationSec * (kind === 'birth' ? 1.2 : kind === 'court' ? 0.85 : 1.0);
+    const vol = (kind === 'birth' ? 0.14 : kind === 'court' ? 0.085 : 0.105) * distAtt;
+
+    // Harmonic rich equine voice (sawtooth + triangle blended through vocal formant bandpass)
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc2.type = 'triangle';
+
+    // Gentle whinny/nicker pitch contour
+    const peakF = baseF * voice.peakRatio;
+    const endF = baseF * (voice.contour === 'nicker' ? 0.82 : voice.contour === 'melodic' ? 1.08 : 0.78);
+    osc1.frequency.setValueAtTime(baseF * 0.92, now);
+    osc2.frequency.setValueAtTime(baseF * 0.92 * 1.006, now);
+    if (voice.contour === 'whinny') {
+      osc1.frequency.exponentialRampToValueAtTime(peakF, now + dur * 0.24);
+      osc1.frequency.exponentialRampToValueAtTime(peakF * 0.94, now + dur * 0.55);
+      osc1.frequency.exponentialRampToValueAtTime(endF, now + dur);
+      osc2.frequency.exponentialRampToValueAtTime(peakF * 1.005, now + dur * 0.24);
+      osc2.frequency.exponentialRampToValueAtTime(endF * 0.996, now + dur);
+    } else if (voice.contour === 'melodic') {
+      osc1.frequency.exponentialRampToValueAtTime(peakF, now + dur * 0.35);
+      osc1.frequency.exponentialRampToValueAtTime(endF, now + dur);
+      osc2.frequency.exponentialRampToValueAtTime(peakF * 1.5, now + dur * 0.35);
+      osc2.frequency.exponentialRampToValueAtTime(endF * 1.5, now + dur);
+    } else if (voice.contour === 'nicker') {
+      const nSteps = 5;
+      for (let i = 1; i <= nSteps; i++) {
+        const tf = now + (dur * i) / nSteps;
+        const fStep = i % 2 === 1 ? baseF * 1.18 : baseF * 0.88;
+        osc1.frequency.exponentialRampToValueAtTime(fStep, tf);
+        osc2.frequency.exponentialRampToValueAtTime(fStep * 0.998, tf);
+      }
+    } else {
+      osc1.frequency.exponentialRampToValueAtTime(peakF * 0.88, now + dur * 0.42);
+      osc1.frequency.exponentialRampToValueAtTime(endF, now + dur);
+      osc2.frequency.exponentialRampToValueAtTime(peakF * 0.88 * 1.004, now + dur * 0.42);
+      osc2.frequency.exponentialRampToValueAtTime(endF, now + dur);
+    }
+
+    // Natural horse whinny vibrato
+    const vib = this.ctx.createOscillator();
+    const vibGain = this.ctx.createGain();
+    vib.type = 'sine';
+    vib.frequency.value = voice.vibratoHz * (kind === 'court' ? 1.15 : 1.0);
+    vibGain.gain.value = baseF * voice.vibratoDepth * (voice.contour === 'nicker' ? 1.9 : 1.0);
+    vib.connect(vibGain);
+    vibGain.connect(osc1.frequency);
+    vibGain.connect(osc2.frequency);
+
+    const formant = this.ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(voice.formantFreqHz * (1 + (foalShift - 1) * 0.4), now);
+    formant.Q.value = 3.2;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(vol, now + Math.min(0.09, dur * 0.16));
+    env.gain.setValueAtTime(vol * 0.86, now + dur * 0.55);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.04);
+
+    const g1 = this.ctx.createGain();
+    const g2 = this.ctx.createGain();
+    g1.gain.value = 0.65;
+    g2.gain.value = voice.contour === 'melodic' ? 0.25 : 0.48;
+    osc1.connect(g1).connect(formant);
+    osc2.connect(g2).connect(formant);
+    formant.connect(env).connect(this.masterGain);
+
+    // Subtle breathy snort/air texture
+    if (this.noiseBuffer && voice.breathiness > 0.02) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.noiseBuffer;
+      const nFlt = this.ctx.createBiquadFilter();
+      nFlt.type = 'bandpass';
+      nFlt.frequency.value = 1100 + foalShift * 260;
+      nFlt.Q.value = 1.6;
+      const nEnv = this.ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0001, now);
+      nEnv.gain.exponentialRampToValueAtTime(vol * voice.breathiness * 2.1, now + 0.05);
+      nEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.85);
+      nSrc.connect(nFlt).connect(nEnv).connect(this.masterGain);
+      nSrc.start(now);
+      nSrc.stop(now + dur + 0.05);
+    }
+
+    // Delicate crystalline unicorn shimmer overtone
+    const shimmer = this.ctx.createOscillator();
+    const shimGain = this.ctx.createGain();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(voice.shimmerHz * (kind === 'birth' ? 1.25 : 1.0), now);
+    shimmer.frequency.exponentialRampToValueAtTime(voice.shimmerHz * 1.12, now + dur);
+    shimGain.gain.setValueAtTime(0.0001, now);
+    shimGain.gain.exponentialRampToValueAtTime(vol * voice.shimmerMix * (kind === 'birth' ? 1.6 : 0.8), now + 0.08);
+    shimGain.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.25);
+    shimmer.connect(shimGain).connect(this.masterGain);
+
+    osc1.start(now);
+    osc2.start(now);
+    vib.start(now);
+    shimmer.start(now);
+    const stopT = now + dur + 0.28;
+    osc1.stop(stopT);
+    osc2.stop(stopT);
+    vib.stop(stopT);
+    shimmer.stop(stopT);
+  }
+
+  public playUnicornHoofStep(distance: number, intensity = 0.6): void {
+    if (!this.enabled || distance > 42) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const att = Math.max(0.02, Math.pow(1 - distance / 42, 1.8));
+    const thud = this.ctx.createOscillator();
+    const tGain = this.ctx.createGain();
+    thud.type = 'triangle';
+    const pitch = 95 + Math.random() * 28;
+    thud.frequency.setValueAtTime(pitch, now);
+    thud.frequency.exponentialRampToValueAtTime(42, now + 0.055);
+    tGain.gain.setValueAtTime(0.065 * intensity * att, now);
+    tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    thud.connect(tGain).connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.075);
   }
 
   public dispose(): void {

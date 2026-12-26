@@ -58,6 +58,15 @@ import {
   type PlanetHouseData,
 } from '../shared/planetMath';
 import {
+  createFoundingUnicorns,
+  getUnicornGrowthProgress,
+  getUnicornPregnancyProgress,
+  getUnicornVisualScale,
+  type UnicornHudInfo,
+  type UnicornNetState,
+} from '../shared/unicornGenetics';
+import { buildUnicornRig, updateUnicornAnimation, type UnicornRig } from './unicornMesh';
+import {
   createBarkTexture,
   createBlossomTexture,
   createBrushedGoldTextureSet,
@@ -228,6 +237,8 @@ export interface HudSnapshot {
   nearbyPlayers: Array<{ playerId: string; name: string; primaryColor: string }>;
   chatMessages: ChatMessage[];
   lastSavedAt: number | null;
+  nearbyUnicorn?: UnicornHudInfo | null;
+  ridingUnicorn?: { id: string; name: string; gender: 'male' | 'female' } | null;
 }
 
 export interface HouseUIState {
@@ -593,6 +604,23 @@ export class PlanetGameEngine {
   private solisKickAge: Float32Array | null = null;
   private solisKickMaxAge: Float32Array | null = null;
   private solisKickBaseSize: Float32Array | null = null;
+  // Persistent living unicorn herd on Solis
+  private unicornEntities = new Map<string, {
+    id: string;
+    state: UnicornNetState;
+    rig: UnicornRig;
+    currentDir: THREE.Vector3;
+    targetDir: THREE.Vector3;
+    currentYaw: number;
+    targetYaw: number;
+    currentSpeed: number;
+    hasInitPos: boolean;
+  }>();
+  private nearbyUnicorn: UnicornHudInfo | null = null;
+  private activeUnicornRideId: string | null = null;
+  private unicornRideSpeed = 0;
+  private lastUnicornRideSendMs = 0;
+  private lastUnicornHudPushMs = 0;
   private solisKickPeakAlpha: Float32Array | null = null;
   private solisKickCursor = 0;
   private solisKickEmitAccum = 0;
@@ -834,6 +862,8 @@ export class PlanetGameEngine {
     this.buildSecondPlanetSolis();
     this.buildPlanetProps();
     this.buildSeasonalWeatherEffects();
+    // Seed offline founding unicorn herd on Solis immediately (replaced cleanly by server state when online!)
+    this.handleUnicornsSync(createFoundingUnicorns(Date.now()));
 
     // Set initial camera framing above North Pole meadow while connecting
     const initR = getPlanetSurfaceRadius(0, 1, 0);
@@ -876,6 +906,10 @@ export class PlanetGameEngine {
       onShipSeatResult: (res) => this.handleShipSeatResult(res),
       onHouseUpdated: (hs) => this.handleHouseUpdated(hs),
       onHouseKeysUpdated: (keys) => this.handleHouseKeysUpdated(keys),
+      onUnicornsSync: (list) => this.handleUnicornsSync(list),
+      onUnicornBorn: (payload) => this.handleUnicornBorn(payload),
+      onUnicornVoice: (id, kind) => this.handleUnicornVoice(id, kind),
+      onUnicornMountResult: (payload) => this.handleUnicornMountResult(payload),
       onFriendList: (friends) => {
         this.friends = this.mergeFriendLists(this.friends, friends);
         saveFriendsBackup(this.multiplayer.playerId, this.friends);
@@ -3068,6 +3102,7 @@ export class PlanetGameEngine {
     swings: SwingNetState[];
     ships: ShipNetState[];
     houses?: HouseDoorNetState[];
+    unicorns?: UnicornNetState[];
   }): void {
     this.worldClock = data.worldClock;
     this.serverTimeOffsetMs = data.serverTimeOffsetMs;
@@ -3225,6 +3260,8 @@ export class PlanetGameEngine {
     this.activeSwingRide = null;
     this.activeSlideRide = null;
     this.activeShipRide = null;
+    this.activeUnicornRideId = null;
+    this.unicornRideSpeed = 0;
     this.shipThrustUp = false;
     this.shipThrustDown = false;
     this.standingOnShipId = null;
@@ -3288,6 +3325,9 @@ export class PlanetGameEngine {
         hEnt.model.latchBoltMesh.position.x = hEnt.boltX;
         hEnt.model.keyHangGroup.visible = !hs.keyOwnerId;
       }
+    }
+    if (Array.isArray(data.unicorns) && data.unicorns.length > 0) {
+      this.handleUnicornsSync(data.unicorns);
     }
 
     // Spawn all currently connected remote players (idempotent!)
@@ -4674,6 +4714,146 @@ export class PlanetGameEngine {
       this.shipThrustDown = false;
     }
 
+    // Active Unicorn ride: steer smoothly across Solis's curved terrain with rider locked to saddleAnchor!
+    if (this.activeUnicornRideId) {
+      const ent = this.unicornEntities.get(this.activeUnicornRideId);
+      if (ent) {
+        this.interactPrompt = null;
+        this.nearbySeesaw = null;
+        this.nearbySwing = null;
+        this.nearbySlide = null;
+        this.nearbyShip = null;
+        this.standingOnShipId = null;
+
+        const up = ent.currentDir;
+        // Build camera-relative tangent frame on Solis matching server dirToHeadingYaw
+        const ref = Math.abs(up.y) < 0.9 ? this._worldUpConst : this._v3.set(1, 0, 0);
+        const east = this._v1.crossVectors(ref, up).normalize();
+        const north = this._v2.crossVectors(up, east).normalize();
+
+        const camFwd = this._shipTmpA.copy(this.camForwardBasis);
+        this.reorthogonalizeTangent(camFwd, up);
+        const camRight = this._shipTmpB.crossVectors(camFwd, up).normalize();
+
+        let inFwd = 0;
+        let inRight = 0;
+        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inFwd += 1;
+        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inFwd -= 1;
+        if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inRight += 1;
+        if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inRight -= 1;
+
+        const moveVec = this._shipTmpC
+          .set(0, 0, 0)
+          .addScaledVector(camFwd, inFwd)
+          .addScaledVector(camRight, inRight);
+        const hasInput = moveVec.lengthSq() > 0.01;
+        const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.isRunning;
+        const maxSpd = shiftHeld ? 12.2 : 6.1;
+        const targetSpd = hasInput ? maxSpd : 0;
+        const accelLambda = hasInput ? 5.2 : 7.5;
+        this.unicornRideSpeed += (targetSpd - this.unicornRideSpeed) * (1 - Math.exp(-accelLambda * delta));
+        if (this.unicornRideSpeed < 0.06 && !hasInput) this.unicornRideSpeed = 0;
+
+        if (hasInput) {
+          moveVec.normalize();
+          const targetYaw = Math.atan2(moveVec.dot(east), moveVec.dot(north));
+          let yawDiff = targetYaw - ent.currentYaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          ent.currentYaw += yawDiff * (1 - Math.exp(-7.2 * delta));
+        }
+
+        if (this.unicornRideSpeed > 0.06) {
+          const sinY = Math.sin(ent.currentYaw);
+          const cosY = Math.cos(ent.currentYaw);
+          const fwd = this._v4.copy(east).multiplyScalar(sinY).addScaledVector(north, cosY).normalize();
+          const arcAng = (this.unicornRideSpeed * delta) / PLANET2_RADIUS;
+          ent.currentDir.addScaledVector(fwd, arcAng).normalize();
+        }
+
+        // Gentle local separation so ridden unicorn never clips through other unicorns
+        const serverNow = Date.now() + this.serverTimeOffsetMs;
+        const selfGrowth = getUnicornGrowthProgress(ent.state.bornAt, ent.state.isFounder, serverNow);
+        const selfScale = ent.state.dna.morphology.heightScale * getUnicornVisualScale(selfGrowth);
+        for (const other of this.unicornEntities.values()) {
+          if (other.id === ent.id) continue;
+          const oGrowth = getUnicornGrowthProgress(other.state.bornAt, other.state.isFounder, serverNow);
+          const oScale = other.state.dna.morphology.heightScale * getUnicornVisualScale(oGrowth);
+          const minSep = 2.4 * ((selfScale + oScale) * 0.5);
+          const diff = this._houseTmpA.copy(ent.currentDir).sub(other.currentDir);
+          const distM = diff.length() * PLANET2_RADIUS;
+          if (distM < minSep && distM > 1e-4) {
+            diff.normalize();
+            const pushArc = (minSep - distM) / PLANET2_RADIUS;
+            ent.currentDir.addScaledVector(diff, pushArc).normalize();
+          }
+        }
+
+        ent.targetDir.copy(ent.currentDir);
+        ent.targetYaw = ent.currentYaw;
+        ent.currentSpeed = this.unicornRideSpeed;
+        const rideBehavior: 'idle' | 'walk' | 'trot' =
+          this.unicornRideSpeed > 7.6 ? 'trot' : this.unicornRideSpeed > 0.35 ? 'walk' : 'idle';
+        ent.state.behavior = rideBehavior;
+        ent.state.speed = this.unicornRideSpeed;
+
+        this.positionUnicornOnSolis(ent, delta);
+        ent.rig.root.updateMatrixWorld(true);
+        ent.rig.saddleAnchor.getWorldPosition(this.playerPos);
+        ent.rig.saddleAnchor.getWorldQuaternion(this._q1);
+
+        this.playerUp.copy(ent.currentDir);
+        this.playerForward.set(0, 0, 1).applyQuaternion(this._q1);
+        this.reorthogonalizeTangent(this.playerForward, this.playerUp);
+        this.playerVel.copy(this.playerForward).multiplyScalar(this.unicornRideSpeed);
+        this.isGrounded = true;
+        this.currentSurface = 'grass';
+        this.localRig.root.position.copy(this.playerPos);
+        this.localRig.root.quaternion.copy(this._q1);
+
+        const shMat = this.localRig.contactShadow.material as THREE.MeshBasicMaterial;
+        shMat.opacity = 0.16;
+        this.localRig.contactShadow.position.y = -0.02;
+
+        updateCatAnimation(this.localRig, {
+          delta,
+          elapsed: this.totalElapsed,
+          horizontalSpeed: 0,
+          verticalVel: 0,
+          isGrounded: true,
+          isRunning: false,
+          isRagdoll: false,
+          isSitting: true,
+          emote: this.currentEmote,
+          emoteTimeLeft: this.emoteTimeLeft,
+          targetPitchSlope: 0,
+          targetRollSlope: 0,
+        });
+
+        const nowMs = performance.now();
+        if (this.connected && nowMs - this.lastUnicornRideSendMs >= 50) {
+          this.lastUnicornRideSendMs = nowMs;
+          const surfR = getPlanet2SurfaceRadius(ent.currentDir.x, ent.currentDir.y, ent.currentDir.z);
+          this.multiplayer.sendUnicornRideInput({
+            unicornId: ent.id,
+            pos: {
+              x: ent.currentDir.x * surfR,
+              y: ent.currentDir.y * surfR,
+              z: ent.currentDir.z * surfR,
+            },
+            dir: { x: ent.currentDir.x, y: ent.currentDir.y, z: ent.currentDir.z },
+            yaw: ent.currentYaw,
+            speed: this.unicornRideSpeed,
+            behavior: rideBehavior,
+          });
+        }
+        this.wasGroundedPrev = true;
+        return;
+      }
+      this.activeUnicornRideId = null;
+      this.unicornRideSpeed = 0;
+    }
+
     // Active Slide ride: balanced, brisk gravity acceleration identical on both curved & straight slides!
     if (this.activeSlideRide) {
       this.interactPrompt = null;
@@ -5208,6 +5388,57 @@ export class PlanetGameEngine {
           }
           this.playerPos.copy(localPt).applyQuaternion(sh.quat).add(sh.pos);
           this.playerVel.copy(localVel).applyQuaternion(sh.quat);
+        }
+      }
+    }
+
+    // Solid physical unicorn bodies on Solis (cats collide realistically with chest/flanks/legs instead of passing through!)
+    if (this.activePlanet === 'ember' && this.unicornEntities.size > 0) {
+      const serverNowCol = Date.now() + this.serverTimeOffsetMs;
+      const lPt = this._houseTmpA;
+      const lVel = this._houseTmpB;
+      const invQ = this._q1;
+      for (const ent of this.unicornEntities.values()) {
+        if (ent.id === this.activeUnicornRideId) continue;
+        if (this.playerPos.distanceToSquared(ent.rig.root.position) > 30) continue;
+        invQ.copy(ent.rig.root.quaternion).invert();
+        lPt.copy(this.playerPos).sub(ent.rig.root.position).applyQuaternion(invQ);
+        const growth = getUnicornGrowthProgress(ent.state.bornAt, ent.state.isFounder, serverNowCol);
+        const sc = ent.state.dna.morphology.heightScale * getUnicornVisualScale(growth);
+        const maxH = 2.65 * sc;
+        if (lPt.y < -0.55 || lPt.y > maxH) continue;
+        const rx = 0.56 * ent.state.dna.morphology.bodyGirth * sc + bodyColR * 0.92;
+        const rz = 1.44 * ent.state.dna.morphology.bodyLength * sc + bodyColR * 0.92;
+        const nx = lPt.x / rx;
+        const nz = lPt.z / rz;
+        const ellipSq = nx * nx + nz * nz;
+        if (ellipSq < 1.0) {
+          const ellipLen = Math.sqrt(ellipSq);
+          let px: number;
+          let pz: number;
+          if (ellipLen < 1e-4) {
+            px = rx;
+            pz = 0;
+          } else {
+            px = (lPt.x / ellipLen);
+            pz = (lPt.z / ellipLen);
+          }
+          // Outward ellipse surface normal in unicorn local space
+          let gnx = px / (rx * rx);
+          let gnz = pz / (rz * rz);
+          const gl = Math.hypot(gnx, gnz) || 1;
+          gnx /= gl;
+          gnz /= gl;
+          lPt.x = px;
+          lPt.z = pz;
+          lVel.copy(this.playerVel).applyQuaternion(invQ);
+          const vn = lVel.x * gnx + lVel.z * gnz;
+          if (vn < 0) {
+            lVel.x -= gnx * vn;
+            lVel.z -= gnz * vn;
+          }
+          this.playerPos.copy(lPt).applyQuaternion(ent.rig.root.quaternion).add(ent.rig.root.position);
+          this.playerVel.copy(lVel).applyQuaternion(ent.rig.root.quaternion);
         }
       }
     }
@@ -6600,9 +6831,10 @@ export class PlanetGameEngine {
         rp.currentQuat.slerp(rp.targetQuat, lerpAlpha);
       }
 
-      // Lock remote players riding in any hover-ship or swing cleanly onto their exact seat anchor!
+      // Lock remote players riding in any hover-ship, swing, or Solis unicorn cleanly onto their exact seat anchor!
       let seatedInShipAnchor: THREE.Object3D | null = null;
       let seatedInSwingAnchor: THREE.Object3D | null = null;
+      let seatedOnUnicornAnchor: THREE.Object3D | null = null;
       let remoteSwingAng: number | undefined;
       let remoteSwingVel: number | undefined;
       for (const sh of this.shipEntities.values()) {
@@ -6623,6 +6855,14 @@ export class PlanetGameEngine {
           }
         }
       }
+      if (!seatedInShipAnchor && !seatedInSwingAnchor) {
+        for (const u of this.unicornEntities.values()) {
+          if (u.state.riderId === rp.playerId) {
+            seatedOnUnicornAnchor = u.rig.saddleAnchor;
+            break;
+          }
+        }
+      }
 
       if (seatedInShipAnchor) {
         seatedInShipAnchor.getWorldPosition(rp.currentPos);
@@ -6631,6 +6871,10 @@ export class PlanetGameEngine {
       } else if (seatedInSwingAnchor) {
         seatedInSwingAnchor.getWorldPosition(rp.currentPos);
         seatedInSwingAnchor.getWorldQuaternion(rp.currentQuat);
+        rp.isSitting = true;
+      } else if (seatedOnUnicornAnchor) {
+        seatedOnUnicornAnchor.getWorldPosition(rp.currentPos);
+        seatedOnUnicornAnchor.getWorldQuaternion(rp.currentQuat);
         rp.isSitting = true;
       } else {
         const up = this._v2.copy(rp.currentPos).normalize();
@@ -6740,6 +6984,11 @@ export class PlanetGameEngine {
       targetFov = 58 + Math.min(7, this.activeSlideRide.speed * 0.24);
       posLambda = 18.0;
       lookLambda = 24.0;
+    } else if (this.activeUnicornRideId) {
+      desiredDist = Math.max(this.camDist, 10.6);
+      posLambda = 15.0;
+      lookLambda = 20.0;
+      targetFov = 58 + Math.min(8, this.unicornRideSpeed * 0.55);
     }
 
     const horizDist = Math.cos(this.camPitch) * desiredDist;
@@ -6747,7 +6996,7 @@ export class PlanetGameEngine {
 
     const targetCamPos = this._v1
       .copy(focusPos)
-      .addScaledVector(up, vertDist + (this.activeShipRide ? 2.4 : 1.45))
+      .addScaledVector(up, vertDist + (this.activeShipRide ? 2.4 : this.activeUnicornRideId ? 2.2 : 1.45))
       .addScaledVector(this.camForwardBasis, -horizDist);
 
     // Prevent camera from clipping below curved active planet hills!
@@ -6848,7 +7097,7 @@ export class PlanetGameEngine {
     this.stepShips(delta);
     this.stepTrampolines(delta);
     // Adaptive substepping keeps movement, jumps & planet collisions equally silky at 30/60/120/144/240 Hz!
-    const isSeatedRigid = Boolean(this.activeSeesawRide || this.activeSwingRide || this.activeShipRide || this.activeSlideRide);
+    const isSeatedRigid = Boolean(this.activeSeesawRide || this.activeSwingRide || this.activeShipRide || this.activeSlideRide || this.activeUnicornRideId);
     const physSteps = isSeatedRigid ? 1 : delta > 0.020 ? Math.min(3, Math.ceil(delta / (1 / 60))) : 1;
     const physDt = delta / physSteps;
     for (let p = 0; p < physSteps; p++) {
@@ -6859,6 +7108,7 @@ export class PlanetGameEngine {
     }
     this.stepYarnBalls(delta);
     this.stepRemotePlayers(delta);
+    this.stepUnicorns(delta);
     this.stepCamera(delta);
     this.emitShipSeatScreenPrompts();
 
@@ -6897,7 +7147,7 @@ export class PlanetGameEngine {
     // 4. Real-time multiplayer sync (~30Hz while active, gentle heartbeat when idle)
     const nowMs = performance.now();
     const isRidingPlayground = Boolean(
-      this.activeSeesawRide || this.activeSwingRide || this.activeSlideRide || this.activeShipRide,
+      this.activeSeesawRide || this.activeSwingRide || this.activeSlideRide || this.activeShipRide || this.activeUnicornRideId,
     );
     const isActiveMove = this.playerVel.lengthSq() > 0.04 || Boolean(this.climbState) || isRidingPlayground || !this.isGrounded;
     const sendIntervalMs = isActiveMove ? 33 : 140;
@@ -6914,7 +7164,7 @@ export class PlanetGameEngine {
         isRagdoll: this.isRagdoll,
         isClimbingTree: Boolean(this.climbState),
         isFainted: this.faintTimeLeft > 0,
-        isSitting: Boolean(this.activeSeesawRide || this.activeSwingRide || this.activeShipRide),
+        isSitting: Boolean(this.activeSeesawRide || this.activeSwingRide || this.activeShipRide || this.activeUnicornRideId),
         isSliding: Boolean(this.activeSlideRide),
         emote: this.currentEmote,
         emoteTimeLeft: this.emoteTimeLeft,
@@ -7097,7 +7347,324 @@ export class PlanetGameEngine {
       })),
       chatMessages: this.chatMessages,
       lastSavedAt: this.lastSavedAt,
+      nearbyUnicorn: this.nearbyUnicorn,
+      ridingUnicorn: (() => {
+        if (!this.activeUnicornRideId) return null;
+        const ent = this.unicornEntities.get(this.activeUnicornRideId);
+        if (!ent) return null;
+        return { id: ent.id, name: ent.state.dna.name, gender: ent.state.dna.gender };
+      })(),
     });
+  }
+
+  // --- Solis Persistent Unicorn Herd Sync, Grounding, Voices & Proximity Info ---
+  private handleUnicornsSync(list: UnicornNetState[]): void {
+    const seen = new Set<string>();
+    for (const u of list) {
+      seen.add(u.id);
+      const existing = this.unicornEntities.get(u.id);
+      if (existing) {
+        const isSelfRiding = u.id === this.activeUnicornRideId;
+        if (isSelfRiding && u.riderId && u.riderId !== this.multiplayer.playerId) {
+          this.activeUnicornRideId = null;
+          this.unicornRideSpeed = 0;
+        }
+        existing.state = isSelfRiding
+          ? { ...u, behavior: existing.state.behavior, speed: this.unicornRideSpeed, riderId: this.multiplayer.playerId }
+          : u;
+        if (!isSelfRiding) {
+          existing.targetDir.set(u.dir.x, u.dir.y, u.dir.z).normalize();
+          existing.targetYaw = u.yaw;
+          existing.currentSpeed = u.speed;
+        }
+      } else {
+        const rig = buildUnicornRig(u.dna, this.maxAnisotropy);
+        this.scene.add(rig.root);
+        const dirV = new THREE.Vector3(u.dir.x, u.dir.y, u.dir.z).normalize();
+        const ent = {
+          id: u.id,
+          state: u,
+          rig,
+          currentDir: dirV.clone(),
+          targetDir: dirV.clone(),
+          currentYaw: u.yaw,
+          targetYaw: u.yaw,
+          currentSpeed: u.speed,
+          hasInitPos: false,
+        };
+        this.unicornEntities.set(u.id, ent);
+        this.positionUnicornOnSolis(ent, 0);
+        ent.hasInitPos = true;
+      }
+    }
+    for (const [id, ent] of this.unicornEntities.entries()) {
+      if (!seen.has(id)) {
+        if (this.activeUnicornRideId === id) {
+          this.activeUnicornRideId = null;
+          this.unicornRideSpeed = 0;
+        }
+        this.scene.remove(ent.rig.root);
+        ent.rig.dispose();
+        this.unicornEntities.delete(id);
+      }
+    }
+  }
+
+  private handleUnicornMountResult(payload: { ok: boolean; unicornId: string; message?: string }): void {
+    if (!payload.ok) {
+      if (payload.message) this.onToast(payload.message);
+      if (this.activeUnicornRideId === payload.unicornId) {
+        this.activeUnicornRideId = null;
+        this.unicornRideSpeed = 0;
+      }
+      this.emitHudSnapshot(true);
+      return;
+    }
+    const ent = this.unicornEntities.get(payload.unicornId);
+    if (!ent) return;
+    this.activeSeesawRide = null;
+    this.activeSwingRide = null;
+    this.activeSlideRide = null;
+    this.activeShipRide = null;
+    this.climbState = null;
+    this.isRagdoll = false;
+    this.activeUnicornRideId = payload.unicornId;
+    this.unicornRideSpeed = 0;
+    ent.state.riderId = this.multiplayer.playerId;
+    this.onToast(`Montaste a ${ent.state.dna.name}. Usa WASD para caminar, Shift para trotar y Espacio para bajar.`);
+    this.emitHudSnapshot(true);
+  }
+
+  public mountNearestUnicorn(): void {
+    if (this.activeUnicornRideId || this.activeShipRide || this.activeSwingRide || this.activeSeesawRide || this.climbState || this.faintTimeLeft > 0) return;
+    if (!this.nearbyUnicorn || !this.nearbyUnicorn.canMount) return;
+    const ent = this.unicornEntities.get(this.nearbyUnicorn.id);
+    if (!ent) return;
+    this.audio.unlock();
+    this.audio.playClick();
+    if (this.connected) {
+      this.multiplayer.mountUnicorn(ent.id);
+    } else {
+      this.handleUnicornMountResult({ ok: true, unicornId: ent.id });
+    }
+  }
+
+  public dismountUnicorn(): void {
+    if (!this.activeUnicornRideId) return;
+    const id = this.activeUnicornRideId;
+    const ent = this.unicornEntities.get(id);
+    this.activeUnicornRideId = null;
+    this.unicornRideSpeed = 0;
+    if (this.connected) {
+      this.multiplayer.dismountUnicorn();
+    }
+    if (ent) {
+      if (ent.state.riderId === this.multiplayer.playerId) {
+        ent.state.riderId = null;
+        ent.state.behavior = 'idle';
+        ent.currentSpeed = 0;
+      }
+      // Step gently to the left side of the unicorn onto Solis's ground
+      const side = new THREE.Vector3(1.85, 0, 0.25).applyQuaternion(ent.rig.root.quaternion);
+      this.playerPos.copy(ent.rig.root.position).add(side);
+      const dir = this._v1.copy(this.playerPos).sub(this.planet2Center).normalize();
+      const surfR = getPlanet2SurfaceRadius(dir.x, dir.y, dir.z);
+      this.playerPos.copy(this.planet2Center).addScaledVector(dir, surfR);
+      this.playerUp.copy(dir);
+    }
+    this.playerVel.set(0, 0, 0);
+    this.isGrounded = true;
+    this.wasGroundedPrev = true;
+    this.coyoteTimeLeft = 0;
+    this.audio.playClick();
+    this.emitHudSnapshot(true);
+  }
+
+  public callUnicornVoice(): void {
+    const id = this.activeUnicornRideId ?? this.nearbyUnicorn?.id;
+    if (!id) return;
+    this.audio.unlock();
+    this.handleUnicornVoice(id, 'call');
+  }
+
+  private handleUnicornBorn(payload: {
+    foals: UnicornNetState[];
+    motherName: string;
+    fatherName: string;
+    isTwins: boolean;
+  }): void {
+    if (payload.foals.length > 0) {
+      const merged = Array.from(this.unicornEntities.values()).map((e) => e.state);
+      for (const f of payload.foals) {
+        if (!this.unicornEntities.has(f.id)) merged.push(f);
+      }
+      this.handleUnicornsSync(merged);
+    }
+    if (this.activePlanet === 'ember') {
+      if (payload.isTwins) {
+        const names = payload.foals.map((f) => f.dna.name).join(' y ');
+        this.onToast(`Nacieron gemelos en Solis: ${names} (de ${payload.motherName} y ${payload.fatherName}).`);
+      } else if (payload.foals[0]) {
+        this.onToast(`Nació ${payload.foals[0].dna.name} en Solis (de ${payload.motherName} y ${payload.fatherName}).`);
+      }
+    }
+  }
+
+  private handleUnicornVoice(unicornId: string, kind: 'call' | 'court' | 'birth'): void {
+    if (this.activePlanet !== 'ember') return;
+    const ent = this.unicornEntities.get(unicornId);
+    if (!ent) return;
+    const dist = this.playerPos.distanceTo(ent.rig.root.position);
+    if (dist > 85) return;
+    const serverNow = Date.now() + this.serverTimeOffsetMs;
+    const growth = getUnicornGrowthProgress(ent.state.bornAt, ent.state.isFounder, serverNow);
+    this.audio.playUnicornVoice(ent.state.dna.voice, growth, dist, kind);
+  }
+
+  private positionUnicornOnSolis(
+    ent: {
+      rig: UnicornRig;
+      currentDir: THREE.Vector3;
+      currentYaw: number;
+    },
+    _delta: number,
+  ): void {
+    const up = ent.currentDir;
+    const r = getPlanet2SurfaceRadius(up.x, up.y, up.z);
+    ent.rig.root.position.set(
+      this.planet2Center.x + up.x * r,
+      this.planet2Center.y + up.y * r,
+      this.planet2Center.z + up.z * r,
+    );
+    // Construct smooth spherical tangent frame matching server dirToHeadingYaw
+    const ref = Math.abs(up.y) < 0.9 ? this._worldUpConst : this._v3.set(1, 0, 0);
+    const east = this._v1.crossVectors(ref, up).normalize();
+    const north = this._v2.crossVectors(up, east).normalize();
+    const sinY = Math.sin(ent.currentYaw);
+    const cosY = Math.cos(ent.currentYaw);
+    const fwd = this._v4
+      .copy(east).multiplyScalar(sinY)
+      .addScaledVector(north, cosY)
+      .normalize();
+    const right = this._v3.crossVectors(up, fwd).normalize();
+    const basisMat = this._m4Tmp ?? (this._m4Tmp = new THREE.Matrix4());
+    basisMat.makeBasis(right, up, fwd);
+    ent.rig.root.quaternion.setFromRotationMatrix(basisMat);
+  }
+
+  private _m4Tmp: THREE.Matrix4 | null = null;
+
+  private stepUnicorns(delta: number): void {
+    if (this.unicornEntities.size === 0) return;
+    const nearSolis =
+      this.activePlanet === 'ember' ||
+      this.playerPos.distanceToSquared(this.planet2Center) < (PLANET2_RADIUS + 260) * (PLANET2_RADIUS + 260);
+    if (!nearSolis) {
+      if (this.nearbyUnicorn !== null) {
+        this.nearbyUnicorn = null;
+        this.emitHudSnapshot(true);
+      }
+      return;
+    }
+
+    const serverNow = Date.now() + this.serverTimeOffsetMs;
+    const blend = 1 - Math.exp(-4.5 * delta);
+    let closestEnt: {
+      id: string;
+      state: UnicornNetState;
+      rig: UnicornRig;
+      dist: number;
+    } | null = null;
+
+    for (const ent of this.unicornEntities.values()) {
+      const isSelfRidden = ent.id === this.activeUnicornRideId;
+      if (!isSelfRidden) {
+        // Smooth spherical lerp toward authoritative server position
+        ent.currentDir.lerp(ent.targetDir, blend).normalize();
+        let yawDiff = ent.targetYaw - ent.currentYaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        ent.currentYaw += yawDiff * blend;
+        this.positionUnicornOnSolis(ent, delta);
+      }
+
+      const dist = this.playerPos.distanceTo(ent.rig.root.position);
+      const visibleClose = dist < 240 || isSelfRidden;
+      ent.rig.root.visible = true;
+      if (visibleClose) {
+        const growth = getUnicornGrowthProgress(ent.state.bornAt, ent.state.isFounder, serverNow);
+        const preg = getUnicornPregnancyProgress(ent.state, serverNow);
+        updateUnicornAnimation(ent.rig, {
+          delta,
+          elapsed: this.totalElapsed,
+          speed: ent.currentSpeed,
+          behavior: ent.state.behavior,
+          growthProgress: growth,
+          pregnancyProgress: preg,
+          onHoofStep:
+            dist < 42 || isSelfRidden
+              ? (intensity) => this.audio.playUnicornHoofStep(isSelfRidden ? 1.5 : dist, intensity)
+              : undefined,
+        });
+      }
+
+      if (!isSelfRidden && dist < 13 && (!closestEnt || dist < closestEnt.dist)) {
+        closestEnt = { id: ent.id, state: ent.state, rig: ent.rig, dist };
+      }
+    }
+
+    const nowPerf = performance.now();
+    if (nowPerf - this.lastUnicornHudPushMs >= 260) {
+      this.lastUnicornHudPushMs = nowPerf;
+      if (closestEnt) {
+        const u = closestEnt.state;
+        const growth = getUnicornGrowthProgress(u.bornAt, u.isFounder, serverNow);
+        const preg = getUnicornPregnancyProgress(u, serverNow);
+        const isMature = growth >= 1;
+        const stage: UnicornHudInfo['stage'] = !isMature
+          ? u.dna.gender === 'male'
+            ? 'Potrillo'
+            : 'Potrilla'
+          : u.dna.generation > 0 && serverNow - u.bornAt < 48 * 3600_000
+            ? 'Joven'
+            : u.dna.gender === 'male'
+              ? 'Adulto'
+              : 'Adulta';
+        const hoursLeft = u.pregnancy ? Math.max(0, (u.pregnancy.dueAt - serverNow) / 3600_000) : 0;
+        this.nearbyUnicorn = {
+          id: u.id,
+          name: u.dna.name,
+          gender: u.dna.gender,
+          stage,
+          growthPct: Math.round(growth * 100),
+          isPregnant: Boolean(u.pregnancy),
+          pregnancyPct: Math.round(preg * 100),
+          hoursUntilBirth: Number(hoursLeft.toFixed(1)),
+          coatColor: u.dna.colors.coatPrimary,
+          maneColor: u.dna.colors.manePrimary,
+          motherName: u.dna.motherName,
+          fatherName: u.dna.fatherName,
+          isTwin: u.dna.isTwin,
+          offspringCount: u.offspringCount,
+          generation: u.dna.generation,
+          distanceM: Math.round(closestEnt.dist),
+          riderId: u.riderId ?? null,
+          canMount:
+            !u.riderId &&
+            !this.activeUnicornRideId &&
+            !this.activeShipRide &&
+            !this.activeSwingRide &&
+            !this.activeSeesawRide &&
+            !this.climbState &&
+            this.faintTimeLeft <= 0 &&
+            closestEnt.dist < 8.2,
+        };
+        this.emitHudSnapshot(true);
+      } else if (this.nearbyUnicorn !== null) {
+        this.nearbyUnicorn = null;
+        this.emitHudSnapshot(true);
+      }
+    }
   }
 
   // --- Public UI Controls ---
@@ -7115,6 +7682,10 @@ export class PlanetGameEngine {
     }
     if (this.activeSwingRide) {
       this.leaveSwing();
+      return;
+    }
+    if (this.activeUnicornRideId) {
+      this.dismountUnicorn();
       return;
     }
     if (this.activeShipRide) return;
@@ -7928,6 +8499,11 @@ export class PlanetGameEngine {
       this.shipThrustDown = false;
       this.multiplayer.leaveShip();
     }
+    if (this.activeUnicornRideId) {
+      this.activeUnicornRideId = null;
+      this.unicornRideSpeed = 0;
+      this.multiplayer.dismountUnicorn();
+    }
     this.standingOnShipId = null;
     this.activeSlideRide = null;
     this.climbState = null;
@@ -8048,6 +8624,16 @@ export class PlanetGameEngine {
         this.multiplayer.leaveShip();
       } else if (ent && ent.seats[ride.seatIdx] === this.multiplayer.playerId) {
         ent.seats[ride.seatIdx] = null;
+      }
+    }
+    if (this.activeUnicornRideId) {
+      const ent = this.unicornEntities.get(this.activeUnicornRideId);
+      this.activeUnicornRideId = null;
+      this.unicornRideSpeed = 0;
+      if (this.connected) {
+        this.multiplayer.dismountUnicorn();
+      } else if (ent && ent.state.riderId === this.multiplayer.playerId) {
+        ent.state.riderId = null;
       }
     }
     if (this.activeSeesawRide) {
@@ -8185,6 +8771,8 @@ export class PlanetGameEngine {
       } else if (this.houseUI?.nearKeyHook) {
         if (this.houseUI.ownsKey) this.returnHouseKey(this.houseUI.houseId);
         else if (!this.houseUI.keyTakenByOther) this.takeHouseKey(this.houseUI.houseId);
+      } else if (this.nearbyUnicorn?.canMount && !this.activeUnicornRideId) {
+        this.mountNearestUnicorn();
       }
     } else if (e.code === 'KeyF') {
       this.triggerScratch();
@@ -8346,6 +8934,11 @@ export class PlanetGameEngine {
       this.disposeObject3D(this.planet2Group);
       this.planet2Group = null;
     }
+    for (const ent of this.unicornEntities.values()) {
+      this.scene.remove(ent.rig.root);
+      ent.rig.dispose();
+    }
+    this.unicornEntities.clear();
     if (this.solisDustPoints) {
       this.solisDustPoints.geometry.dispose();
       this.solisDustMat?.dispose();

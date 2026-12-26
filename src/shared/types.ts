@@ -1,3 +1,5 @@
+import type { UnicornNetState } from './unicornGenetics';
+
 export type FurPattern =
   | 'solid'
   | 'bicolor'
@@ -317,7 +319,18 @@ export type ClientToServerMessage =
   | { type: 'house:door_toggle'; houseId: number; door: 'front' | 'left' | 'right' }
   | { type: 'house:lock_toggle'; houseId: number; isInside?: boolean }
   | { type: 'house:take_key'; houseId: number }
-  | { type: 'house:return_key'; houseId: number };
+  | { type: 'house:return_key'; houseId: number }
+  | { type: 'unicorn:mount'; unicornId: string }
+  | { type: 'unicorn:dismount' }
+  | {
+      type: 'unicorn:ride_input';
+      unicornId: string;
+      pos: Vec3Tuple;
+      dir: Vec3Tuple;
+      yaw: number;
+      speed: number;
+      behavior: 'idle' | 'walk' | 'trot';
+    };
 
 export type ServerToClientMessage =
   | {
@@ -335,6 +348,7 @@ export type ServerToClientMessage =
       swings: SwingNetState[];
       ships: ShipNetState[];
       houses: HouseDoorNetState[];
+      unicorns?: UnicornNetState[];
     }
   | { type: 'player:joined'; player: PlayerNetState }
   | { type: 'player:moved'; player: Omit<PlayerNetState, 'dna'> }
@@ -424,4 +438,8 @@ export type ServerToClientMessage =
     }
   | { type: 'house:updated'; house: HouseDoorNetState }
   | { type: 'player:house_keys_updated'; houseKeys: number[] }
+  | { type: 'unicorn:sync'; unicorns: UnicornNetState[] }
+  | { type: 'unicorn:born'; foals: UnicornNetState[]; motherName: string; fatherName: string; isTwins: boolean }
+  | { type: 'unicorn:voice'; unicornId: string; kind: 'call' | 'court' | 'birth' }
+  | { type: 'unicorn:mount_result'; ok: boolean; unicornId: string; message?: string }
   | { type: 'save:ack'; savedAt: number };
