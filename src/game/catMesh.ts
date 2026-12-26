@@ -6,6 +6,7 @@ import {
   createCatFaceTextureSet,
   createCatFurTextureSet,
   createCatIrisTexture,
+  createCatNoseBumpTexture,
   createCatTailTextureSet,
 } from './textures';
 
@@ -560,64 +561,74 @@ export function buildUniqueCatRig(
   const faceSet = createCatFaceTextureSet(dna, maxAnisotropy);
   const irisTexture = createCatIrisTexture(c.eyes, dna.patternSeed, Boolean(morph));
   const tailSet = createCatTailTextureSet(dna, maxAnisotropy);
+  const noseBumpTex = createCatNoseBumpTexture(maxAnisotropy);
   const texturesToDispose: THREE.Texture[] = [
     furSet.map,
     furSet.bumpMap,
+    furSet.normalMap,
     furSet.roughnessMap,
     faceSet.map,
     faceSet.bumpMap,
+    faceSet.normalMap,
     irisTexture,
     tailSet.map,
     tailSet.bumpMap,
+    tailSet.normalMap,
+    noseBumpTex,
   ];
 
-  const primarySheen = new THREE.Color(c.secondary).lerp(new THREE.Color(c.primary), 0.35).lerp(new THREE.Color('#fff4e4'), 0.28);
+  const primarySheen = new THREE.Color(c.secondary).lerp(new THREE.Color(c.primary), 0.35).lerp(new THREE.Color('#fff4e4'), 0.30);
   const furMat = new THREE.MeshPhysicalMaterial({
     map: furSet.map,
-    bumpMap: furSet.bumpMap,
-    bumpScale: 0.044,
+    normalMap: furSet.normalMap,
+    normalScale: new THREE.Vector2(1.18, 1.18),
     roughnessMap: furSet.roughnessMap,
     roughness: 0.96,
     metalness: 0.0,
-    sheen: 0.42,
-    sheenRoughness: 0.68,
+    sheen: 0.56,
+    sheenRoughness: 0.56,
     sheenColor: primarySheen,
+    envMapIntensity: 0.72,
   });
   const faceMat = new THREE.MeshPhysicalMaterial({
     map: faceSet.map,
-    bumpMap: faceSet.bumpMap,
-    bumpScale: 0.032,
+    normalMap: faceSet.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughness: 0.84,
     metalness: 0.0,
-    sheen: 0.36,
-    sheenRoughness: 0.72,
+    sheen: 0.48,
+    sheenRoughness: 0.60,
     sheenColor: primarySheen,
+    envMapIntensity: 0.68,
   });
   const tailMat = new THREE.MeshPhysicalMaterial({
     map: tailSet.map,
-    bumpMap: tailSet.bumpMap,
-    bumpScale: 0.038,
+    normalMap: tailSet.normalMap,
+    normalScale: new THREE.Vector2(1.08, 1.08),
     roughness: 0.86,
     metalness: 0.0,
-    sheen: 0.40,
-    sheenRoughness: 0.68,
+    sheen: 0.52,
+    sheenRoughness: 0.58,
     sheenColor: primarySheen,
+    envMapIntensity: 0.70,
   });
   const bellyMat = new THREE.MeshPhysicalMaterial({
     color: c.secondary,
     roughness: 0.88,
     metalness: 0.0,
-    sheen: 0.38,
-    sheenRoughness: 0.72,
+    sheen: 0.48,
+    sheenRoughness: 0.62,
     sheenColor: new THREE.Color('#fff8ee'),
+    envMapIntensity: 0.66,
   });
   const markingMat = new THREE.MeshPhysicalMaterial({
     color: c.marking,
     roughness: 0.86,
     metalness: 0.0,
-    sheen: 0.30,
-    sheenRoughness: 0.74,
+    sheen: 0.40,
+    sheenRoughness: 0.64,
     sheenColor: primarySheen,
+    envMapIntensity: 0.64,
   });
   // Slightly darker charcoal-brown outer ear shell/tip
   const earOuterColor = new THREE.Color(c.primary).lerp(new THREE.Color(c.marking), 0.38);
@@ -625,15 +636,19 @@ export function buildUniqueCatRig(
     color: earOuterColor,
     roughness: 0.84,
     metalness: 0.0,
-    sheen: 0.32,
-    sheenRoughness: 0.72,
+    sheen: 0.42,
+    sheenRoughness: 0.64,
     sheenColor: primarySheen,
+    envMapIntensity: 0.65,
     side: THREE.DoubleSide,
   });
-  const innerEarMat = new THREE.MeshStandardMaterial({
+  const innerEarMat = new THREE.MeshPhysicalMaterial({
     color: c.innerEar,
-    roughness: 0.78,
+    roughness: 0.74,
     metalness: 0.0,
+    sheen: 0.25,
+    sheenRoughness: 0.75,
+    sheenColor: new THREE.Color('#ffd6dc'),
     side: THREE.DoubleSide,
   });
   const earTuftColor = new THREE.Color(c.secondary).lerp(new THREE.Color('#f7efe2'), 0.45);
@@ -644,45 +659,75 @@ export function buildUniqueCatRig(
   });
   const darkRimMat = new THREE.MeshStandardMaterial({
     color: 0x161412,
-    roughness: 0.42,
-    metalness: 0.05,
+    roughness: 0.36,
+    metalness: 0.06,
   });
-  const noseMat = new THREE.MeshStandardMaterial({
+  const noseMat = new THREE.MeshPhysicalMaterial({
     color: c.nose,
-    roughness: 0.32,
-    metalness: 0.05,
+    bumpMap: noseBumpTex,
+    bumpScale: 0.012,
+    roughness: 0.38,
+    metalness: 0.04,
+    clearcoat: 0.58,
+    clearcoatRoughness: 0.24,
+    envMapIntensity: 0.95,
   });
-  const scleraMat = new THREE.MeshStandardMaterial({
+  const scleraMat = new THREE.MeshPhysicalMaterial({
     color: 0xf4f0e8,
-    roughness: 0.28,
+    roughness: 0.14,
     metalness: 0.02,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.08,
   });
   const eyeEmissive = morph ? new THREE.Color(c.eyes).multiplyScalar(0.32) : new THREE.Color('#6b4505');
   const irisMat = new THREE.MeshStandardMaterial({
     map: irisTexture,
     emissive: eyeEmissive,
     emissiveMap: irisTexture,
-    emissiveIntensity: morph ? 0.28 : 0.24,
-    roughness: 0.08,
-    metalness: 0.08,
+    emissiveIntensity: morph ? 0.26 : 0.22,
+    roughness: 0.10,
+    metalness: 0.05,
+    envMapIntensity: 1.1,
+  });
+  const corneaMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    roughness: 0.04,
+    metalness: 0.0,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    transparent: true,
+    opacity: 0.12,
+    depthWrite: false,
+    envMapIntensity: 1.85,
   });
   const pupilMat = new THREE.MeshBasicMaterial({ color: 0x040405 });
   const catchlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const pawPadMat = new THREE.MeshStandardMaterial({ color: c.pawPads, roughness: 0.58 });
-  const whiskerMat = new THREE.MeshStandardMaterial({ color: 0xf7f2e8, roughness: 0.35 });
-  const eyelidMat = new THREE.MeshStandardMaterial({
+  const pawPadMat = new THREE.MeshPhysicalMaterial({
+    color: c.pawPads,
+    bumpMap: noseBumpTex,
+    bumpScale: 0.008,
+    roughness: 0.62,
+    sheen: 0.18,
+    sheenRoughness: 0.72,
+  });
+  const whiskerMat = new THREE.MeshStandardMaterial({ color: 0xf7f2e8, roughness: 0.28, metalness: 0.04 });
+  const eyelidMat = new THREE.MeshPhysicalMaterial({
     color: earOuterColor,
-    roughness: 0.80,
+    roughness: 0.82,
     metalness: 0.0,
+    sheen: 0.35,
+    sheenRoughness: 0.66,
+    sheenColor: primarySheen,
   });
   const throatColor = new THREE.Color(c.secondary).lerp(new THREE.Color(c.primary), 0.25);
   const throatMat = new THREE.MeshPhysicalMaterial({
     color: throatColor,
     roughness: 0.88,
     metalness: 0.0,
-    sheen: 0.38,
-    sheenRoughness: 0.72,
+    sheen: 0.48,
+    sheenRoughness: 0.62,
     sheenColor: new THREE.Color('#fff5e8'),
+    envMapIntensity: 0.66,
   });
 
   const root = new THREE.Group();
@@ -999,6 +1044,13 @@ export function buildUniqueCatRig(
     const glint2 = new THREE.Mesh(new THREE.CircleGeometry(eyeR * 0.075, 8), catchlightMat);
     glint2.position.set(side * eyeR * 0.22, -eyeR * 0.16, eyeR * 0.565);
     eyeGroup.add(glint2);
+
+    // Glossy wet corneal dome catching live Sun/Moon/sky reflections
+    const corneaGeo = new THREE.SphereGeometry(eyeR * 0.99, 16, 12);
+    corneaGeo.scale(morph ? 1.15 : 1.16, eyeRound, 0.56);
+    const cornea = new THREE.Mesh(corneaGeo, corneaMat);
+    cornea.position.z = eyeR * 0.03;
+    eyeGroup.add(cornea);
 
     // Smooth curved eyelid shell closing cleanly along the slanted almond eye angle
     const lidGeo = new THREE.SphereGeometry(eyeR * 1.06, 16, 10);
@@ -1540,6 +1592,9 @@ export interface CatPoseInput {
   isSitting?: boolean;
   isSliding?: boolean;
   isBiting?: boolean;
+  swingAngle?: number;
+  swingVel?: number;
+  isPumpingSwing?: boolean;
   emote: EmoteType | null;
   emoteTimeLeft: number;
   targetPitchSlope: number;
@@ -1830,31 +1885,71 @@ export function updateCatAnimation(rig: CatRig, input: CatPoseInput): void {
   }
 
   if (input.isSitting) {
-    // Cozy upright balanced seated pose facing straight forward for swings & seesaws
-    const sway = Math.sin(elapsed * a.tailSwaySpeed + a.tailPhaseOffset) * a.tailSwayAmp * 0.65;
+    const isOnSwing = input.swingAngle !== undefined || input.swingVel !== undefined;
+    const swAng = input.swingAngle ?? 0;
+    const swVel = input.swingVel ?? 0;
+    // Right-hand rule on swing pivot X: neg angle/vel = swinging FORWARD (+Z)
+    const fwdMom = THREE.MathUtils.clamp(-swVel / 4.2, -1, 1);
+    const fwdPos = THREE.MathUtils.clamp(-swAng / 1.25, -1, 1);
+    const swDrive = isOnSwing ? fwdPos * 0.62 + fwdMom * 0.38 : 0;
+    const swAmp = isOnSwing
+      ? THREE.MathUtils.clamp(Math.max(Math.abs(swAng) / 1.25, Math.abs(swVel) / 4.2), 0, 1)
+      : 0;
+    const swWind = isOnSwing ? THREE.MathUtils.clamp(Math.abs(swVel) / 4.5, 0, 1) : 0;
+    const pumpExtra = isOnSwing && input.isPumpingSwing ? 0.16 : 0;
+
+    // Cozy upright balanced seated pose on seesaws/ships; dynamic leg-pumping & lean on swings
+    const sway = Math.sin(elapsed * (a.tailSwaySpeed + swWind * 1.4) + a.tailPhaseOffset) * a.tailSwayAmp * (0.65 + swAmp * 0.45);
+    const targetTorsoX = isOnSwing
+      ? -0.42 - swDrive * (0.28 + pumpExtra) + (swWind * 0.04)
+      : -0.42;
     rig.torsoMesh.rotation.y = THREE.MathUtils.damp(rig.torsoMesh.rotation.y, 0, 14, delta);
-    rig.torsoMesh.rotation.z = THREE.MathUtils.damp(rig.torsoMesh.rotation.z, 0, 12, delta);
-    rig.torsoMesh.rotation.x = THREE.MathUtils.damp(rig.torsoMesh.rotation.x, -0.42, 12, delta);
-    rig.torsoMesh.position.y = THREE.MathUtils.damp(rig.torsoMesh.position.y, torsoBaseY * 0.68, 12, delta);
+    rig.torsoMesh.rotation.z = THREE.MathUtils.damp(rig.torsoMesh.rotation.z, isOnSwing ? sway * 0.08 : 0, 12, delta);
+    rig.torsoMesh.rotation.x = THREE.MathUtils.damp(rig.torsoMesh.rotation.x, targetTorsoX, 13, delta);
+    rig.torsoMesh.position.y = THREE.MathUtils.damp(
+      rig.torsoMesh.position.y,
+      torsoBaseY * (isOnSwing ? 0.68 - Math.abs(swDrive) * 0.04 : 0.68),
+      12,
+      delta,
+    );
     rig.legs.forEach((leg) => {
       if (leg.isFront) {
-        leg.upperPivot.rotation.x = THREE.MathUtils.damp(leg.upperPivot.rotation.x, -0.18, 12, delta);
-        leg.lowerPivot.rotation.x = THREE.MathUtils.damp(leg.lowerPivot.rotation.x, 0.28, 12, delta);
+        // Front paws hold steady & brace gently with the swing's acceleration
+        const fUpper = isOnSwing ? -0.22 - swDrive * 0.24 - swWind * 0.08 : -0.18;
+        const fLower = isOnSwing ? 0.30 + swDrive * 0.14 : 0.28;
+        leg.upperPivot.rotation.x = THREE.MathUtils.damp(leg.upperPivot.rotation.x, fUpper, 14, delta);
+        leg.lowerPivot.rotation.x = THREE.MathUtils.damp(leg.lowerPivot.rotation.x, fLower, 14, delta);
       } else {
-        leg.upperPivot.rotation.x = THREE.MathUtils.damp(leg.upperPivot.rotation.x, -1.05, 12, delta);
-        leg.lowerPivot.rotation.x = THREE.MathUtils.damp(leg.lowerPivot.rotation.x, 1.32, 12, delta);
+        // Real swing pump: kick hind legs forward & out on upswing, tuck back on backswing!
+        const kick = Math.max(0, swDrive);
+        const tuck = Math.max(0, -swDrive);
+        const bUpper = isOnSwing ? -1.05 - kick * (0.34 + pumpExtra * 0.8) + tuck * 0.28 : -1.05;
+        const bLower = isOnSwing ? 1.32 - kick * (0.76 + pumpExtra * 0.6) + tuck * 0.18 : 1.32;
+        leg.upperPivot.rotation.x = THREE.MathUtils.damp(leg.upperPivot.rotation.x, bUpper, 14, delta);
+        leg.lowerPivot.rotation.x = THREE.MathUtils.damp(leg.lowerPivot.rotation.x, bLower, 14, delta);
       }
     });
     const meowLift = isNormalMeow ? meowEnv * 0.30 : 0;
+    const headHorizonX = isOnSwing ? -swAng * 0.42 + swDrive * 0.14 : 0;
     rig.neckPivot.rotation.y = THREE.MathUtils.damp(rig.neckPivot.rotation.y, 0, 12, delta);
-    rig.neckPivot.rotation.x = THREE.MathUtils.damp(rig.neckPivot.rotation.x, neckRestX + 0.30 + meowLift, 10, delta);
+    rig.neckPivot.rotation.x = THREE.MathUtils.damp(rig.neckPivot.rotation.x, neckRestX + 0.30 + meowLift + headHorizonX * 0.45, 11, delta);
     rig.headPivot.rotation.y = THREE.MathUtils.damp(rig.headPivot.rotation.y, 0, 12, delta);
-    rig.headPivot.rotation.x = THREE.MathUtils.damp(rig.headPivot.rotation.x, headRestX - 0.08 - meowLift * 0.7, 10, delta);
-    rig.headPivot.rotation.z = THREE.MathUtils.damp(rig.headPivot.rotation.z, a.headTiltHabit * 0.35, 8, delta);
-    rig.tailSegments[0].rotation.set(-0.26, sway, 0.08);
-    rig.tailSegments[1].rotation.set(0.18, sway * 0.8, 0);
-    rig.tailSegments[2].rotation.set(0.12, sway * 0.7, 0);
-    rig.tailSegments[3].rotation.set(0.08, sway * 0.6, 0);
+    rig.headPivot.rotation.x = THREE.MathUtils.damp(rig.headPivot.rotation.x, headRestX - 0.08 - meowLift * 0.7 + headHorizonX * 0.55, 11, delta);
+    rig.headPivot.rotation.z = THREE.MathUtils.damp(rig.headPivot.rotation.z, a.headTiltHabit * 0.35 + (isOnSwing ? sway * 0.09 : 0), 9, delta);
+    if (isOnSwing) {
+      // Wind-swept expressive tail trailing naturally behind the cat's motion
+      const tailDrag = fwdMom * 0.48 + swWind * 0.16;
+      const tailWhip = Math.sin(elapsed * (3.8 + swWind * 5.0) + a.tailPhaseOffset) * (0.10 + swAmp * 0.12);
+      rig.tailSegments[0].rotation.set(-0.30 - tailDrag * 0.92, sway + tailWhip * 0.35, 0.06);
+      rig.tailSegments[1].rotation.set(0.18 - tailDrag * 0.42, sway * 0.8 + tailWhip * 0.55, 0);
+      rig.tailSegments[2].rotation.set(0.12 - tailDrag * 0.25, sway * 0.7 + tailWhip * 0.75, 0);
+      rig.tailSegments[3].rotation.set(0.08 - tailDrag * 0.18, sway * 0.6 + tailWhip, 0);
+    } else {
+      rig.tailSegments[0].rotation.set(-0.26, sway, 0.08);
+      rig.tailSegments[1].rotation.set(0.18, sway * 0.8, 0);
+      rig.tailSegments[2].rotation.set(0.12, sway * 0.7, 0);
+      rig.tailSegments[3].rotation.set(0.08, sway * 0.6, 0);
+    }
     return;
   }
 

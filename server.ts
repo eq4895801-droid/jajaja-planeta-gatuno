@@ -481,8 +481,13 @@ for (const sw of planetProps.swings) {
 }
 
 const SEESAW_MAX_ANGLE = 0.275; // ~15.8° touches rubber bumpers cleanly
-const SWING_MAX_ANGLE = 1.48;   // ~85° exhilarating high swing arc
-const SWING_MAX_VEL = 4.65;
+const SWING_G_OVER_L = 12.2;    // Natural lively pendulum (short fast start, real high hang-time!)
+const SWING_TARGET_ANGLE = 1.38; // ~79° natural max arc reached progressively via pumping
+const SWING_MAX_ANGLE = 1.44;    // ~82.5° soft safety ceiling (never hit during normal pumping)
+const SWING_MAX_VEL = 5.10;
+const SWING_LINEAR_DRAG = 0.085;
+const SWING_QUAD_DRAG = 0.042;
+const SWING_MAX_ENERGY = SWING_G_OVER_L * (1 - Math.cos(SWING_TARGET_ANGLE));
 
 // Initialize 10 authoritative open-top dark-pink hover-ships (6 passengers + 1 driver each)
 function buildBasisQuat(up: { x: number; y: number; z: number }, yaw: number): { x: number; y: number; z: number; w: number } {
@@ -1430,7 +1435,7 @@ async function startServer(): Promise<void> {
         const chosenIdx = emptyIndices[Math.floor(Math.random() * emptyIndices.length)];
         const slotIdx = chosenIdx % 3;
         sw.seats[chosenIdx] = joinedPlayerId;
-        sw.angVels[chosenIdx] = Math.max(-SWING_MAX_VEL, Math.min(SWING_MAX_VEL, sw.angVels[chosenIdx] + 0.65)); // gentle welcome sway
+        sw.angVels[chosenIdx] = Math.max(-SWING_MAX_VEL, Math.min(SWING_MAX_VEL, sw.angVels[chosenIdx] - 1.15)); // brisk short initial forward sway
         broadcast({ type: 'playground:swing_updated', swing: sw });
         sendJson(ws, {
           type: 'playground:seat_result',
@@ -1446,15 +1451,16 @@ async function startServer(): Promise<void> {
           if (idx === -1) continue;
           const ang = sw.angles[idx];
           const vel = sw.angVels[idx];
-          let dir: number;
-          if (Math.abs(ang) > SWING_MAX_ANGLE * 0.82 && Math.sign(ang) === Math.sign(vel)) {
-            dir = -Math.sign(ang);
-          } else if (Math.abs(vel) > 0.08) {
-            dir = Math.sign(vel);
-          } else {
-            dir = ang <= 0 ? 1 : -1;
-          }
-          const speedBoost = 1.15;
+          const energy = 0.5 * vel * vel + SWING_G_OVER_L * (1 - Math.cos(ang));
+          const headroom = Math.max(0, 1 - energy / SWING_MAX_ENERGY);
+          const phase = 0.38 + 0.62 * Math.pow(Math.max(0, Math.cos(ang)), 1.25);
+          const dir =
+            Math.abs(vel) > 0.12
+              ? Math.sign(vel)
+              : Math.abs(ang) > 0.08
+                ? -Math.sign(ang)
+                : -1;
+          const speedBoost = (0.34 + 0.44 * phase) * Math.pow(headroom, 0.68);
           sw.angVels[idx] = Math.max(-SWING_MAX_VEL, Math.min(SWING_MAX_VEL, vel + dir * speedBoost));
           broadcast({ type: 'playground:swing_updated', swing: sw });
           break;
@@ -1605,13 +1611,13 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Authoritative real-time physics loop for seesaws & 3-tier swings (~15 Hz broadcast when active)
+  // Authoritative real-time physics loop for seesaws & 3-tier swings (4 substeps, 20 Hz broadcast when active)
   const playgroundDt = 1 / 20;
-  let playgroundBroadcastTick = 0;
+  const playgroundSubSteps = 4;
+  const playgroundSubDt = playgroundDt / playgroundSubSteps;
+  let playgroundTick = 0;
   setInterval(() => {
-    playgroundBroadcastTick++;
-    const shouldBroadcast = playgroundBroadcastTick % 2 === 0;
-
+    const shouldBroadcast = ++playgroundTick % 2 === 0;
     for (const ss of seesaws.values()) {
       const nA = ss.seatsA.filter(Boolean).length;
       const nB = ss.seatsB.filter(Boolean).length;
@@ -1619,64 +1625,63 @@ async function startServer(): Promise<void> {
       const prevAngle = ss.angle;
       const prevVel = ss.angularVel;
 
-      if (nA === 0 && nB === 0) {
-        // Empty: smoothly return to level
-        const acc = -14 * ss.angle - 5.5 * ss.angularVel;
-        ss.angularVel += acc * playgroundDt;
-        ss.angle += ss.angularVel * playgroundDt;
-        ss.rockPhase = 0;
-      } else if (diff === 0) {
-        // Balanced (1v1, 2v2, 3v3): lively rocking back & forth!
-        ss.rockPhase += playgroundDt * 2.1;
-        const target = Math.sin(ss.rockPhase) * (SEESAW_MAX_ANGLE * 0.85);
-        const acc = -10 * (ss.angle - target) - 2.6 * ss.angularVel;
-        ss.angularVel += acc * playgroundDt;
-        ss.angle += ss.angularVel * playgroundDt;
-      } else if (nA === 0 || nB === 0) {
-        // One side completely empty:
-        // 1v0 stays down gently; 2v0 slams harder; 3v0 slams hardest!
-        const heavy = Math.max(nA, nB);
-        const sign = Math.sign(diff);
-        const target = sign * SEESAW_MAX_ANGLE;
-        const stiffness = heavy === 1 ? 10 : heavy === 2 ? 22 : 38;
-        const damping = heavy === 1 ? 5.2 : heavy === 2 ? 4.4 : 4.2;
-        ss.angularVel += (-stiffness * (ss.angle - target) - damping * ss.angularVel) * playgroundDt;
-        ss.angle += ss.angularVel * playgroundDt;
-        ss.rockPhase = 0;
-      } else {
-        // BOTH ends occupied unequally (2v1, 3v2, 3v1):
-        // Briefly tugs/wobbles between sides before falling down to the heavier end!
-        // 3v1 falls faster than 3v2; 3v2 hits heavier than 2v1.
-        const absDiff = Math.abs(diff);
-        const heavy = Math.max(nA, nB);
-        const sign = Math.sign(diff);
-        const target = sign * SEESAW_MAX_ANGLE;
-        if (ss.rockPhase > 0 && ss.rockPhase < 2.4) {
-          ss.rockPhase += playgroundDt;
-          const tug = Math.sin(ss.rockPhase * 5.2) * (1 - ss.rockPhase / 2.4) * (absDiff >= 2 ? 0.08 : 0.16);
-          const tugTarget = target * (0.35 + 0.65 * (ss.rockPhase / 2.4)) - sign * tug;
-          const speedStiff = absDiff >= 2 ? 28 : heavy === 3 ? 16 : 11;
-          ss.angularVel += (-speedStiff * (ss.angle - tugTarget) - 4.0 * ss.angularVel) * playgroundDt;
+      for (let s = 0; s < playgroundSubSteps; s++) {
+        if (nA === 0 && nB === 0) {
+          // Empty: smoothly return to level
+          const acc = -14 * ss.angle - 5.5 * ss.angularVel;
+          ss.angularVel += acc * playgroundSubDt;
+          ss.angle += ss.angularVel * playgroundSubDt;
+          ss.rockPhase = 0;
+        } else if (diff === 0) {
+          // Balanced (1v1, 2v2, 3v3): lively rocking back & forth!
+          ss.rockPhase += playgroundSubDt * 2.1;
+          const target = Math.sin(ss.rockPhase) * (SEESAW_MAX_ANGLE * 0.85);
+          const acc = -10 * (ss.angle - target) - 2.6 * ss.angularVel;
+          ss.angularVel += acc * playgroundSubDt;
+          ss.angle += ss.angularVel * playgroundSubDt;
+        } else if (nA === 0 || nB === 0) {
+          // One side completely empty:
+          const heavy = Math.max(nA, nB);
+          const sign = Math.sign(diff);
+          const target = sign * SEESAW_MAX_ANGLE;
+          const stiffness = heavy === 1 ? 10 : heavy === 2 ? 22 : 38;
+          const damping = heavy === 1 ? 5.2 : heavy === 2 ? 4.4 : 4.2;
+          ss.angularVel += (-stiffness * (ss.angle - target) - damping * ss.angularVel) * playgroundSubDt;
+          ss.angle += ss.angularVel * playgroundSubDt;
+          ss.rockPhase = 0;
         } else {
-          const speedStiff = absDiff >= 2 ? 32 : heavy === 3 ? 24 : 15;
-          const damp = absDiff >= 2 ? 4.2 : 4.8;
-          ss.angularVel += (-speedStiff * (ss.angle - target) - damp * ss.angularVel) * playgroundDt;
+          // BOTH ends occupied unequally (2v1, 3v2, 3v1):
+          const absDiff = Math.abs(diff);
+          const heavy = Math.max(nA, nB);
+          const sign = Math.sign(diff);
+          const target = sign * SEESAW_MAX_ANGLE;
+          if (ss.rockPhase > 0 && ss.rockPhase < 2.4) {
+            ss.rockPhase += playgroundSubDt;
+            const tug = Math.sin(ss.rockPhase * 5.2) * (1 - ss.rockPhase / 2.4) * (absDiff >= 2 ? 0.08 : 0.16);
+            const tugTarget = target * (0.35 + 0.65 * (ss.rockPhase / 2.4)) - sign * tug;
+            const speedStiff = absDiff >= 2 ? 28 : heavy === 3 ? 16 : 11;
+            ss.angularVel += (-speedStiff * (ss.angle - tugTarget) - 4.0 * ss.angularVel) * playgroundSubDt;
+          } else {
+            const speedStiff = absDiff >= 2 ? 32 : heavy === 3 ? 24 : 15;
+            const damp = absDiff >= 2 ? 4.2 : 4.8;
+            ss.angularVel += (-speedStiff * (ss.angle - target) - damp * ss.angularVel) * playgroundSubDt;
+          }
+          ss.angle += ss.angularVel * playgroundSubDt;
         }
-        ss.angle += ss.angularVel * playgroundDt;
-      }
 
-      if (ss.angle > SEESAW_MAX_ANGLE) {
-        ss.angle = SEESAW_MAX_ANGLE;
-        ss.angularVel = Math.abs(ss.angularVel) > 0.18 ? -Math.abs(ss.angularVel) * 0.34 : 0;
-      } else if (ss.angle < -SEESAW_MAX_ANGLE) {
-        ss.angle = -SEESAW_MAX_ANGLE;
-        ss.angularVel = Math.abs(ss.angularVel) > 0.18 ? Math.abs(ss.angularVel) * 0.34 : 0;
+        if (ss.angle > SEESAW_MAX_ANGLE) {
+          ss.angle = SEESAW_MAX_ANGLE;
+          ss.angularVel = Math.abs(ss.angularVel) > 0.18 ? -Math.abs(ss.angularVel) * 0.34 : 0;
+        } else if (ss.angle < -SEESAW_MAX_ANGLE) {
+          ss.angle = -SEESAW_MAX_ANGLE;
+          ss.angularVel = Math.abs(ss.angularVel) > 0.18 ? Math.abs(ss.angularVel) * 0.34 : 0;
+        }
       }
       if (Math.abs(ss.angle) < 0.001 && Math.abs(ss.angularVel) < 0.002 && nA === 0 && nB === 0) {
         ss.angle = 0;
         ss.angularVel = 0;
       }
-      if (shouldBroadcast && (Math.abs(ss.angle - prevAngle) > 0.0015 || Math.abs(ss.angularVel - prevVel) > 0.015)) {
+      if (Math.abs(ss.angle - prevAngle) > 0.0012 || Math.abs(ss.angularVel - prevVel) > 0.012) {
         broadcast({ type: 'playground:seesaw_updated', seesaw: ss });
       }
     }
@@ -1684,34 +1689,36 @@ async function startServer(): Promise<void> {
     for (const sw of swings.values()) {
       let dirty = false;
       for (let i = 0; i < 9; i++) {
-        const ang = sw.angles[i];
-        const vel = sw.angVels[i];
-        if (Math.abs(ang) < 0.001 && Math.abs(vel) < 0.003) {
+        let ang = sw.angles[i];
+        let vel = sw.angVels[i];
+        const prevAng = ang;
+        const prevVel = vel;
+        if (Math.abs(ang) < 0.0008 && Math.abs(vel) < 0.002) {
           sw.angles[i] = 0;
           sw.angVels[i] = 0;
           continue;
         }
-        // Smooth damped pendulum with soft progressive apex cushion (no jerky wall bounce)
-        const absRatio = Math.max(0, (Math.abs(ang) - SWING_MAX_ANGLE * 0.78) / (SWING_MAX_ANGLE * 0.22));
-        const apexCushion = absRatio > 0 && Math.sign(vel) === Math.sign(ang) ? -Math.sign(ang) * absRatio * absRatio * 14.0 : 0;
-        const acc = -6.2 * Math.sin(ang) - 0.14 * vel + apexCushion;
-        const nextVel = vel + acc * playgroundDt;
-        let nextAng = ang + nextVel * playgroundDt;
-        let finalVel = nextVel;
-        if (nextAng > SWING_MAX_ANGLE) {
-          nextAng = SWING_MAX_ANGLE;
-          finalVel = -Math.max(0.18, Math.abs(nextVel) * 0.45);
-        } else if (nextAng < -SWING_MAX_ANGLE) {
-          nextAng = -SWING_MAX_ANGLE;
-          finalVel = Math.max(0.18, Math.abs(nextVel) * 0.45);
+        // True natural 4-substep pendulum with quadratic air drag & zero artificial apex wall (matches client 1:1!)
+        for (let s = 0; s < playgroundSubSteps; s++) {
+          const drag = -(SWING_LINEAR_DRAG + SWING_QUAD_DRAG * Math.abs(vel)) * vel;
+          const acc = -SWING_G_OVER_L * Math.sin(ang) + drag;
+          vel += acc * playgroundSubDt;
+          ang += vel * playgroundSubDt;
+          if (ang > SWING_MAX_ANGLE) {
+            ang = SWING_MAX_ANGLE;
+            if (vel > 0) vel = -vel * 0.12;
+          } else if (ang < -SWING_MAX_ANGLE) {
+            ang = -SWING_MAX_ANGLE;
+            if (vel < 0) vel = -vel * 0.12;
+          }
         }
-        if (Math.abs(nextAng - ang) > 0.002 || Math.abs(finalVel - vel) > 0.01) {
+        if (Math.abs(ang - prevAng) > 0.0015 || Math.abs(vel - prevVel) > 0.01) {
           dirty = true;
         }
-        sw.angles[i] = nextAng;
-        sw.angVels[i] = finalVel;
+        sw.angles[i] = ang;
+        sw.angVels[i] = vel;
       }
-      if (shouldBroadcast && dirty) {
+      if (dirty) {
         broadcast({ type: 'playground:swing_updated', swing: sw });
       }
     }

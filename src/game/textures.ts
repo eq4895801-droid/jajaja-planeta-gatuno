@@ -77,22 +77,22 @@ export function createRealisticTerrainTextures(maxAnisotropy: number): TerrainTe
 
       // Subtle neutral-warm earth base (modulated by planet vertex colors for grass/dirt/rock zones!)
       // Keeping luminance well balanced so vertex colors read realistically
-      const shade = 0.70 + (h - 0.5) * 0.52;
-      let r = 188 * shade;
-      let g = 172 * shade;
-      let b = 152 * shade;
+      const shade = 0.66 + (h - 0.5) * 0.62;
+      let r = 186 * shade;
+      let g = 171 * shade;
+      let b = 151 * shade;
 
-      // Soil clods and faint humus crevices
-      if (nFine < 0.26 && nMed < 0.45) {
-        r *= 0.80;
-        g *= 0.76;
-        b *= 0.72;
+      // Deeper soil clods and crisp humus crevices
+      if (nFine < 0.28 && nMed < 0.48) {
+        r *= 0.72;
+        g *= 0.68;
+        b *= 0.64;
       }
-      // Subtle mineral flecks & tiny pale grit
-      if (nMicro > 0.88 && nFine > 0.56) {
-        r = Math.min(240, r + 32);
-        g = Math.min(234, g + 28);
-        b = Math.min(224, b + 24);
+      // Subtle mineral flecks & quartz grit
+      if (nMicro > 0.85 && nFine > 0.52) {
+        r = Math.min(242, r + 38);
+        g = Math.min(236, g + 34);
+        b = Math.min(226, b + 30);
       }
 
       const idx = (y * size + x) * 4;
@@ -104,49 +104,90 @@ export function createRealisticTerrainTextures(maxAnisotropy: number): TerrainTe
   }
   ctx.putImageData(img, 0, 0);
 
-  // Scatter subtle realistic pebbles, dry soil crumbs, and tiny organic twigs on top
+  // Helper to stamp a seamless wrapped pebble into albedo + heightfield
   const rng = createRng(99412);
-  for (let i = 0; i < 650; i++) {
+  const stampPebble = (px: number, py: number, rx: number, ry: number, ang: number, col: string, rimCol: string, hBoost: number) => {
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = px + ox * size;
+        const cy = py + oy * size;
+        if (cx + rx + 2 < 0 || cx - rx - 2 > size || cy + ry + 2 < 0 || cy - ry - 2 > size) continue;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ang);
+        ctx.fillStyle = rimCol;
+        ctx.beginPath();
+        ctx.ellipse(0.6, 0.8, rx + 0.7, ry + 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(242, 236, 224, 0.16)';
+        ctx.beginPath();
+        ctx.ellipse(-rx * 0.24, -ry * 0.24, rx * 0.42, ry * 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    const rad = Math.ceil(Math.max(rx, ry)) + 1;
+    const ix0 = Math.floor(px) - rad;
+    const ix1 = Math.floor(px) + rad;
+    const iy0 = Math.floor(py) - rad;
+    const iy1 = Math.floor(py) + rad;
+    const cAng = Math.cos(-ang);
+    const sAng = Math.sin(-ang);
+    for (let yy = iy0; yy <= iy1; yy++) {
+      const wy = ((yy % size) + size) % size;
+      const dy = yy - py;
+      for (let xx = ix0; xx <= ix1; xx++) {
+        const dx = xx - px;
+        const lx = (dx * cAng - dy * sAng) / rx;
+        const ly = (dx * sAng + dy * cAng) / ry;
+        const d2 = lx * lx + ly * ly;
+        if (d2 < 1.0) {
+          const wx = ((xx % size) + size) % size;
+          heightField[wy * size + wx] += Math.sqrt(1 - d2) * hBoost;
+        }
+      }
+    }
+  };
+
+  // Scatter layered realistic pebbles, grit, and small fieldstone chips
+  for (let i = 0; i < 820; i++) {
     const px = rng() * size;
     const py = rng() * size;
-    const pr = 1.0 + rng() * 3.1;
+    const pr = 1.1 + rng() * 3.8;
+    const ry = pr * (0.62 + rng() * 0.38);
     const tone = rng();
-    if (tone < 0.45) {
-      ctx.fillStyle = `rgba(98, 79, 64, ${0.22 + rng() * 0.28})`;
-    } else if (tone < 0.78) {
-      ctx.fillStyle = `rgba(148, 134, 118, ${0.25 + rng() * 0.25})`;
-    } else {
-      ctx.fillStyle = `rgba(198, 188, 174, ${0.20 + rng() * 0.25})`;
-    }
-    ctx.beginPath();
-    ctx.ellipse(px, py, pr, pr * (0.65 + rng() * 0.4), rng() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Wrap around tile edges so seams stay invisible
-    const hx = Math.floor(px) % size;
-    const hy = Math.floor(py) % size;
-    heightField[hy * size + hx] += 0.18;
+    const col =
+      tone < 0.38
+        ? `rgba(88, 72, 60, ${0.42 + rng() * 0.32})`
+        : tone < 0.72
+          ? `rgba(142, 132, 118, ${0.38 + rng() * 0.28})`
+          : `rgba(196, 188, 176, ${0.32 + rng() * 0.26})`;
+    stampPebble(px, py, pr, ry, rng() * Math.PI, col, 'rgba(32, 24, 18, 0.34)', 0.14 + rng() * 0.20);
   }
 
-  // Subtle fine organic blades / root fibers
+  // Fine organic grass blades / root fibers
   ctx.lineWidth = 0.85;
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 360; i++) {
     const sx = rng() * size;
     const sy = rng() * size;
     const ang = rng() * Math.PI * 2;
-    const len = 3 + rng() * 6;
+    const len = 3 + rng() * 7;
     ctx.strokeStyle =
-      rng() > 0.5 ? 'rgba(110, 94, 68, 0.28)' : 'rgba(130, 146, 98, 0.24)';
+      rng() > 0.45 ? 'rgba(96, 80, 56, 0.30)' : 'rgba(118, 138, 84, 0.28)';
     ctx.beginPath();
     ctx.moveTo(sx, sy);
     ctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
     ctx.stroke();
   }
 
-  // Derive tangent-space normal map + roughness map from heightfield
+  // Derive crisp tangent-space normal map + varied roughness map from heightfield
   const normData = new Uint8Array(size * size * 4);
   const roughData = new Uint8Array(size * size * 4);
-  const strength = 2.8;
+  const strength = 3.8;
 
   for (let y = 0; y < size; y++) {
     const ym = (y - 1 + size) % size;
@@ -168,9 +209,9 @@ export function createRealisticTerrainTextures(maxAnisotropy: number): TerrainTe
       normData[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
       normData[idx + 3] = 255;
 
-      // Rougher in crevices/soil, slightly less rough on pebble tops
+      // Rougher in soil crevices, smoother specular glint on pebble tops
       const h = heightField[y * size + x];
-      const roughVal = Math.round(Math.max(175, Math.min(248, 238 - (h - 0.5) * 78)));
+      const roughVal = Math.round(Math.max(158, Math.min(248, 240 - (h - 0.45) * 96)));
       roughData[idx] = roughVal;
       roughData[idx + 1] = roughVal;
       roughData[idx + 2] = roughVal;
@@ -189,11 +230,186 @@ export function createRealisticTerrainTextures(maxAnisotropy: number): TerrainTe
   return { albedoMap, normalMap, roughnessMap };
 }
 
+/**
+ * Generates a high-detail seamless weathered granite & fieldstone PBR texture set
+ * with angular fractures, mineral crystal flecks, strata variation, micro-pitting & subtle lichen.
+ */
+export function createRockTextures(maxAnisotropy: number): TerrainTextureSet {
+  const size = 512;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const heightField = new Float32Array(size * size);
+
+  // Seamless periodic fracture centers for realistic faceted rock cracks & cleavage planes
+  const rng = createRng(624891);
+  const cellCount = 26;
+  const cellPts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < cellCount; i++) {
+    cellPts.push({ x: rng(), y: rng() });
+  }
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+
+      // Multi-octave granite mineral base
+      const nMacro = tileNoise(u, v, 6);
+      const nStrata = tileNoise(u * 0.5 + 0.15 * nMacro, v * 1.0, 12);
+      const nMed = tileNoise(u, v, 20);
+      const nFine = tileNoise(u, v, 56);
+      const nMicro = tileNoise(u, v, 128);
+
+      // Periodic Voronoi distance (f2 - f1 gives crisp natural rock fissure lines)
+      let f1 = 10;
+      let f2 = 10;
+      for (let i = 0; i < cellCount; i++) {
+        let dx = u - cellPts[i].x;
+        let dy = v - cellPts[i].y;
+        if (dx > 0.5) dx -= 1;
+        else if (dx < -0.5) dx += 1;
+        if (dy > 0.5) dy -= 1;
+        else if (dy < -0.5) dy += 1;
+        const d = Math.hypot(dx, dy);
+        if (d < f1) {
+          f2 = f1;
+          f1 = d;
+        } else if (d < f2) {
+          f2 = d;
+        }
+      }
+      const edge = Math.max(0, Math.min(1, (f2 - f1) * 26.0 + (nFine - 0.5) * 0.55));
+      const crackMask = edge < 0.24 ? (0.24 - edge) / 0.24 : 0;
+
+      // Secondary sharp micro-fracture ridge
+      const ridge = Math.abs(tileNoise(u + nMed * 0.04, v + nMacro * 0.04, 14) - 0.5) * 2.0;
+      const microCrack = ridge < 0.09 ? (0.09 - ridge) / 0.09 : 0;
+
+      let h =
+        nMacro * 0.30 +
+        nStrata * 0.22 +
+        nMed * 0.20 +
+        nFine * 0.16 +
+        nMicro * 0.12;
+      h -= crackMask * 0.36 + microCrack * 0.22;
+      heightField[y * size + x] = h;
+
+      // Natural cool-to-warm granite palette
+      const lum = 0.62 + (h - 0.45) * 0.68;
+      let r = (148 + (nStrata - 0.5) * 24) * lum;
+      let g = (144 + (nMacro - 0.5) * 18) * lum;
+      let b = (138 + (0.5 - nStrata) * 16) * lum;
+
+      // Dark crevices / ambient occlusion along rock fissures
+      const ao = 1.0 - crackMask * 0.62 - microCrack * 0.38;
+      r *= ao;
+      g *= ao;
+      b *= ao;
+
+      // Warm iron-oxide weathering streaks on ridges
+      const rustMask = Math.max(0, (nMacro - 0.62) * (nMed - 0.38)) * 2.8;
+      if (rustMask > 0) {
+        r += rustMask * 28;
+        g += rustMask * 10;
+        b -= rustMask * 8;
+      }
+
+      // Crystalline mineral speckles: bright quartz grains + dark mica/biotite flecks
+      if (nMicro > 0.80 && nFine > 0.54) {
+        const spark = (nMicro - 0.80) * 180;
+        r += spark;
+        g += spark;
+        b += spark * 0.96;
+      } else if (nMicro < 0.16 && nFine < 0.58) {
+        r *= 0.58;
+        g *= 0.58;
+        b *= 0.60;
+      }
+
+      // Subtle dry pale-olive lichen patches on weathered faces
+      const lichen = nMacro > 0.64 && nFine > 0.50 && nMed > 0.52 && crackMask < 0.08;
+      if (lichen) {
+        r = r * 0.72 + 124 * 0.28;
+        g = g * 0.72 + 136 * 0.28;
+        b = b * 0.72 + 94 * 0.28;
+      }
+
+      const idx = (y * size + x) * 4;
+      img.data[idx] = Math.max(0, Math.min(255, r));
+      img.data[idx + 1] = Math.max(0, Math.min(255, g));
+      img.data[idx + 2] = Math.max(0, Math.min(255, b));
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Subtle pitted pores & chipped stone flecks
+  for (let i = 0; i < 420; i++) {
+    const px = rng() * size;
+    const py = rng() * size;
+    const pr = 1.0 + rng() * 3.6;
+    const isPit = rng() > 0.45;
+    ctx.fillStyle = isPit
+      ? `rgba(28, 25, 22, ${0.22 + rng() * 0.26})`
+      : `rgba(218, 212, 200, ${0.14 + rng() * 0.18})`;
+    ctx.beginPath();
+    ctx.ellipse(px, py, pr, pr * (0.55 + rng() * 0.45), rng() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+    const ix = Math.floor(px) % size;
+    const iy = Math.floor(py) % size;
+    heightField[iy * size + ix] += isPit ? -0.18 : 0.12;
+  }
+
+  // Derive crisp tangent-space normal map + physically accurate roughness map
+  const normData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const strength = 5.4;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+
+      const dX = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+      const dY = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const idx = (y * size + x) * 4;
+      normData[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normData[idx + 3] = 255;
+
+      // Cracks/pits very matte (~0.95), exposed mineral crystal faces catch light (~0.62)
+      const h = heightField[y * size + x];
+      const roughVal = Math.round(Math.max(152, Math.min(248, 238 - (h - 0.36) * 112)));
+      roughData[idx] = roughVal;
+      roughData[idx + 1] = roughVal;
+      roughData[idx + 2] = roughVal;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const albedoMap = new THREE.CanvasTexture(albedoCanvas);
+  const normalMap = new THREE.DataTexture(normData, size, size);
+  const roughnessMap = new THREE.DataTexture(roughData, size, size);
+
+  configureRepeat(albedoMap, 2, 2, maxAnisotropy, true);
+  configureRepeat(normalMap, 2, 2, maxAnisotropy, false);
+  configureRepeat(roughnessMap, 2, 2, maxAnisotropy, false);
+
+  return { albedoMap, normalMap, roughnessMap };
+}
+
 export function createBarkTexture(maxAnisotropy: number): {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
 } {
-  const size = 256;
+  const size = 512;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
@@ -203,30 +419,52 @@ export function createBarkTexture(maxAnisotropy: number): {
   bc.height = size;
   const bctx = bc.getContext('2d')!;
 
-  ctx.fillStyle = '#5c3c36';
+  ctx.fillStyle = '#533730';
   ctx.fillRect(0, 0, size, size);
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, size, size);
 
   const rng = createRng(77123);
-  for (let i = 0; i < 240; i++) {
+  // Deep organic vertical bark ridges and woven fissures
+  for (let i = 0; i < 420; i++) {
     const x = rng() * size;
-    const w = 1.5 + rng() * 5;
-    const dark = rng() > 0.45;
-    ctx.fillStyle = dark ? 'rgba(54, 32, 28, 0.5)' : 'rgba(116, 82, 72, 0.35)';
-    ctx.fillRect(x, 0, w, size);
-    bctx.fillStyle = dark ? 'rgba(40,40,40,0.4)' : 'rgba(210,210,210,0.35)';
-    bctx.fillRect(x, 0, w, size);
+    const w = 1.6 + rng() * 6.5;
+    const sway = (rng() - 0.5) * 14;
+    const dark = rng() > 0.44;
+    ctx.strokeStyle = dark
+      ? `rgba(38, 22, 18, ${0.42 + rng() * 0.34})`
+      : `rgba(118, 84, 70, ${0.28 + rng() * 0.24})`;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.bezierCurveTo(x + sway, size * 0.33, x - sway * 0.7, size * 0.66, x, size);
+    ctx.stroke();
+
+    bctx.strokeStyle = dark ? 'rgba(26,26,26,0.52)' : 'rgba(222,222,222,0.42)';
+    bctx.lineWidth = w;
+    bctx.beginPath();
+    bctx.moveTo(x, 0);
+    bctx.bezierCurveTo(x + sway, size * 0.33, x - sway * 0.7, size * 0.66, x, size);
+    bctx.stroke();
   }
-  // Cherry bark horizontal lenticels
-  for (let i = 0; i < 90; i++) {
+  // Cherry bark horizontal lenticels with dark edges
+  for (let i = 0; i < 180; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const len = 8 + rng() * 20;
-    ctx.fillStyle = 'rgba(155, 110, 98, 0.38)';
-    ctx.fillRect(x, y, len, 1.8);
-    bctx.fillStyle = 'rgba(235,235,235,0.4)';
-    bctx.fillRect(x, y, len, 2);
+    const len = 12 + rng() * 34;
+    ctx.fillStyle = 'rgba(32, 18, 14, 0.36)';
+    ctx.fillRect(x, y + 1.5, len, 1.8);
+    ctx.fillStyle = 'rgba(164, 118, 102, 0.46)';
+    ctx.fillRect(x, y, len, 2.2);
+    bctx.fillStyle = 'rgba(242,242,242,0.52)';
+    bctx.fillRect(x, y, len, 2.4);
+  }
+  // Subtle mossy micro-patches near crevices
+  for (let i = 0; i < 36; i++) {
+    ctx.fillStyle = `rgba(92, 106, 68, ${0.12 + rng() * 0.14})`;
+    ctx.beginPath();
+    ctx.ellipse(rng() * size, rng() * size, 8 + rng() * 18, 12 + rng() * 28, (rng() - 0.5) * 0.5, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   const map = new THREE.CanvasTexture(c);
@@ -242,23 +480,31 @@ export function createBlossomTexture(maxAnisotropy: number): THREE.CanvasTexture
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#f2c8d6';
+  ctx.fillStyle = '#e8b9c9';
   ctx.fillRect(0, 0, size, size);
 
   const rng = createRng(4411);
-  for (let i = 0; i < 420; i++) {
+  // Darkened inner canopy leaf shadows for lush volumetric depth
+  for (let i = 0; i < 200; i++) {
+    ctx.fillStyle = 'rgba(128, 72, 92, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(rng() * size, rng() * size, 8 + rng() * 14, 6 + rng() * 10, rng() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Layered individual petal clusters with crisp centers
+  for (let i = 0; i < 520; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const r = 4 + rng() * 9;
+    const r = 3.5 + rng() * 8;
     const pick = rng();
     ctx.fillStyle =
-      pick < 0.35
-        ? 'rgba(253, 232, 239, 0.65)'
-        : pick < 0.72
-          ? 'rgba(235, 168, 192, 0.55)'
-          : 'rgba(212, 132, 162, 0.45)';
+      pick < 0.36
+        ? 'rgba(255, 240, 245, 0.72)'
+        : pick < 0.74
+          ? 'rgba(235, 166, 190, 0.62)'
+          : 'rgba(204, 118, 150, 0.50)';
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.ellipse(x, y, r, r * 0.72, rng() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
   }
   const tex = new THREE.CanvasTexture(c);
@@ -267,23 +513,35 @@ export function createBlossomTexture(maxAnisotropy: number): THREE.CanvasTexture
 }
 
 export function createWoodTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#a37b56';
+  ctx.fillStyle = '#9c734e';
   ctx.fillRect(0, 0, size, size);
 
   const rng = createRng(5192);
-  for (let y = 0; y < size; y += 2) {
-    ctx.fillStyle = rng() > 0.5 ? 'rgba(110, 78, 50, 0.22)' : 'rgba(205, 170, 132, 0.16)';
-    ctx.fillRect(0, y, size, 2);
+  for (let y = 0; y < size; y += 1.5) {
+    const w = Math.sin(y * 0.08) * 6;
+    ctx.fillStyle = rng() > 0.48 ? 'rgba(92, 62, 38, 0.24)' : 'rgba(212, 176, 136, 0.16)';
+    ctx.fillRect(0, y + (rng() - 0.5) * 0.8, size, 1.5 + (w > 2 ? 0.5 : 0));
+  }
+  for (let k = 0; k < 10; k++) {
+    const kx = rng() * size;
+    const ky = rng() * size;
+    ctx.strokeStyle = 'rgba(72, 46, 26, 0.34)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(kx, ky, 14 + rng() * 14, 5 + rng() * 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
   }
   for (let p = 0; p < 4; p++) {
-    const py = p * 64;
-    ctx.fillStyle = 'rgba(65, 44, 28, 0.55)';
-    ctx.fillRect(0, py, size, 2);
+    const py = p * 128;
+    ctx.fillStyle = 'rgba(54, 34, 20, 0.62)';
+    ctx.fillRect(0, py, size, 3);
+    ctx.fillStyle = 'rgba(220, 188, 152, 0.22)';
+    ctx.fillRect(0, py + 3, size, 2);
   }
   const tex = new THREE.CanvasTexture(c);
   configureRepeat(tex, 2, 2, maxAnisotropy, true);
@@ -388,12 +646,87 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 export interface CatFurTextureSet {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
   roughnessMap: THREE.CanvasTexture;
 }
 
 export interface CatSimpleTextureSet {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
+}
+
+function buildNormalFromBumpCanvas(
+  bumpCanvas: HTMLCanvasElement,
+  strength: number,
+  maxAnisotropy: number,
+): THREE.DataTexture {
+  const size = bumpCanvas.width;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const src = bCtx.getImageData(0, 0, size, size).data;
+  const normData = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const hL = src[(y * size + xm) * 4] / 255;
+      const hR = src[(y * size + xp) * 4] / 255;
+      const hU = src[(ym * size + x) * 4] / 255;
+      const hD = src[(yp * size + x) * 4] / 255;
+      const dX = (hR - hL) * strength;
+      const dY = (hD - hU) * strength;
+      const invLen = 1 / Math.sqrt(dX * dX + dY * dY + 1);
+      const idx = (y * size + x) * 4;
+      normData[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      normData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normData[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(normData, size, size);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a subtle pebbled leather bump texture for realistic damp feline nose (rhinarium).
+ */
+export function createCatNoseBumpTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#505050';
+  ctx.fillRect(0, 0, size, size);
+
+  const rng = createRng(48102);
+  for (let i = 0; i < 620; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const r = 1.4 + rng() * 2.2;
+    const g = ctx.createRadialGradient(x, y, 0.2, x, y, r);
+    g.addColorStop(0, 'rgba(235,235,235,0.82)');
+    g.addColorStop(0.7, 'rgba(130,130,130,0.42)');
+    g.addColorStop(1, 'rgba(40,40,40,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function drawFurFlowVector(
@@ -594,8 +927,8 @@ export function createCatFurTextureSet(dna: CatDNA, maxAnisotropy: number): CatF
   }
   ctx.globalAlpha = 1;
 
-  // Dense multi-layered individual directional fur strands (albedo + bump + roughness synced!)
-  const strandCount = 15500;
+  // Dense multi-layered individual directional fur strands (albedo + bump/normal + roughness synced!)
+  const strandCount = 24000;
   const paletteHex = [
     '#' + rootDark.getHexString(),
     '#' + coolShade.getHexString(),
@@ -613,39 +946,39 @@ export function createCatFurTextureSet(dna: CatDNA, maxAnisotropy: number): CatF
     const y = rng() * size;
     const flow = drawFurFlowVector(x, y, size, whorlX, whorlY, waveFreq, waveAmp);
     const len = hairLenMin + rng() * (hairLenMax - hairLenMin);
-    const jx = (rng() - 0.5) * 1.4;
+    const jx = (rng() - 0.5) * 1.25;
     const x2 = x + flow.dx * len + jx;
     const y2 = y + flow.dy * len;
     const layerPick = rng();
-    const lw = hairThickness * (0.65 + rng() * 0.75);
+    const lw = hairThickness * (0.52 + rng() * 0.68);
 
     // Paint subtle shadow hair root, mid body, or bright agouti tip
     if (layerPick < 0.24) {
       ctx.strokeStyle = paletteHex[0];
-      ctx.globalAlpha = tickingContrast * 1.15;
-      bCtx.strokeStyle = 'rgba(28, 28, 28, 0.42)';
-      rCtx.strokeStyle = 'rgba(238, 238, 238, 0.35)';
+      ctx.globalAlpha = tickingContrast * 1.25;
+      bCtx.strokeStyle = 'rgba(20, 20, 20, 0.48)';
+      rCtx.strokeStyle = 'rgba(242, 242, 242, 0.38)';
     } else if (layerPick < 0.48) {
       ctx.strokeStyle = paletteHex[1];
-      ctx.globalAlpha = tickingContrast * 1.10;
-      bCtx.strokeStyle = 'rgba(85, 85, 85, 0.38)';
-      rCtx.strokeStyle = 'rgba(210, 210, 210, 0.30)';
+      ctx.globalAlpha = tickingContrast * 1.15;
+      bCtx.strokeStyle = 'rgba(78, 78, 78, 0.44)';
+      rCtx.strokeStyle = 'rgba(216, 216, 216, 0.34)';
     } else if (layerPick < 0.72) {
       ctx.strokeStyle = paletteHex[2];
-      ctx.globalAlpha = 0.24;
-      bCtx.strokeStyle = 'rgba(138, 138, 138, 0.38)';
-      rCtx.strokeStyle = 'rgba(186, 186, 186, 0.30)';
+      ctx.globalAlpha = 0.26;
+      bCtx.strokeStyle = 'rgba(138, 138, 138, 0.44)';
+      rCtx.strokeStyle = 'rgba(186, 186, 186, 0.32)';
     } else if (layerPick < 0.89) {
       ctx.strokeStyle = paletteHex[3];
-      ctx.globalAlpha = 0.22;
-      bCtx.strokeStyle = 'rgba(188, 188, 188, 0.42)';
-      rCtx.strokeStyle = 'rgba(164, 164, 164, 0.32)';
+      ctx.globalAlpha = 0.24;
+      bCtx.strokeStyle = 'rgba(196, 196, 196, 0.48)';
+      rCtx.strokeStyle = 'rgba(158, 158, 158, 0.34)';
     } else {
       // Silky bright guard-hair tips catching sunlight & moonlight
       ctx.strokeStyle = paletteHex[4];
-      ctx.globalAlpha = 0.16 + rng() * 0.14;
-      bCtx.strokeStyle = 'rgba(236, 236, 236, 0.46)';
-      rCtx.strokeStyle = 'rgba(138, 138, 138, 0.36)';
+      ctx.globalAlpha = 0.20 + rng() * 0.16;
+      bCtx.strokeStyle = 'rgba(246, 246, 246, 0.56)';
+      rCtx.strokeStyle = 'rgba(126, 126, 126, 0.40)';
     }
 
     ctx.lineWidth = lw;
@@ -654,7 +987,7 @@ export function createCatFurTextureSet(dna: CatDNA, maxAnisotropy: number): CatF
     ctx.lineTo(x2, y2);
     ctx.stroke();
 
-    bCtx.lineWidth = lw * 1.05;
+    bCtx.lineWidth = lw * 1.02;
     bCtx.beginPath();
     bCtx.moveTo(x, y);
     bCtx.lineTo(x2, y2);
@@ -668,18 +1001,26 @@ export function createCatFurTextureSet(dna: CatDNA, maxAnisotropy: number): CatF
   }
   ctx.globalAlpha = 1;
 
-  // Fine crisp tuft highlights for macro tactile realism
-  for (let i = 0; i < 1600; i++) {
+  // Fine crisp tuft highlights & undercoat crevice lines for macro tactile realism
+  for (let i = 0; i < 2800; i++) {
     const x = rng() * size;
     const y = rng() * size;
     const flow = drawFurFlowVector(x, y, size, whorlX, whorlY, waveFreq, waveAmp);
-    const len = 8 + rng() * 11;
-    ctx.strokeStyle = rng() > 0.45 ? 'rgba(255, 245, 224, 0.18)' : 'rgba(20, 15, 11, 0.22)';
-    ctx.lineWidth = 0.65;
+    const len = 7 + rng() * 12;
+    const bright = rng() > 0.42;
+    ctx.strokeStyle = bright ? 'rgba(255, 246, 228, 0.22)' : 'rgba(18, 13, 10, 0.28)';
+    ctx.lineWidth = 0.58;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + flow.dx * len, y + flow.dy * len);
     ctx.stroke();
+
+    bCtx.strokeStyle = bright ? 'rgba(252,252,252,0.44)' : 'rgba(14,14,14,0.46)';
+    bCtx.lineWidth = 0.65;
+    bCtx.beginPath();
+    bCtx.moveTo(x, y);
+    bCtx.lineTo(x + flow.dx * len, y + flow.dy * len);
+    bCtx.stroke();
   }
 
   const map = new THREE.CanvasTexture(cMap);
@@ -692,12 +1033,14 @@ export function createCatFurTextureSet(dna: CatDNA, maxAnisotropy: number): CatF
   bumpMap.anisotropy = maxAnisotropy;
   bumpMap.needsUpdate = true;
 
+  const normalMap = buildNormalFromBumpCanvas(cBump, 2.35, maxAnisotropy);
+
   const roughnessMap = new THREE.CanvasTexture(cRough);
   roughnessMap.colorSpace = THREE.NoColorSpace;
   roughnessMap.anisotropy = maxAnisotropy;
   roughnessMap.needsUpdate = true;
 
-  return { map, bumpMap, roughnessMap };
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 /**
@@ -792,7 +1135,7 @@ export function createCatFaceTextureSet(dna: CatDNA, maxAnisotropy: number): Cat
   // Dense directional facial fur radiating naturally away from the nose bridge
   ctx.lineCap = 'round';
   bCtx.lineCap = 'round';
-  const faceStrands = 9200;
+  const faceStrands = 14800;
   for (let i = 0; i < faceStrands; i++) {
     const x = rng() * size;
     const y = rng() * size;
@@ -802,35 +1145,35 @@ export function createCatFaceTextureSet(dna: CatDNA, maxAnisotropy: number): Cat
     const dirX = rx / dist;
     const dirY = ry / dist - (y < cy ? 0.35 : -0.15);
     const mag = Math.hypot(dirX, dirY) || 1;
-    const len = 4 + rng() * 8.5;
+    const len = 3.5 + rng() * 7.8;
     const x2 = x + (dirX / mag) * len;
     const y2 = y + (dirY / mag) * len;
 
     const p = rng();
     if (p < 0.25) {
       ctx.strokeStyle = '#' + rootDark.getHexString();
-      ctx.globalAlpha = 0.20;
-      bCtx.strokeStyle = 'rgba(34,34,34,0.38)';
+      ctx.globalAlpha = 0.24;
+      bCtx.strokeStyle = 'rgba(24,24,24,0.46)';
     } else if (p < 0.55) {
       ctx.strokeStyle = '#' + primaryCol.getHexString();
-      ctx.globalAlpha = 0.26;
-      bCtx.strokeStyle = 'rgba(130,130,130,0.38)';
+      ctx.globalAlpha = 0.28;
+      bCtx.strokeStyle = 'rgba(130,130,130,0.44)';
     } else if (p < 0.82) {
       ctx.strokeStyle = '#' + secondaryCol.getHexString();
-      ctx.globalAlpha = 0.19;
-      bCtx.strokeStyle = 'rgba(186,186,186,0.40)';
+      ctx.globalAlpha = 0.21;
+      bCtx.strokeStyle = 'rgba(192,192,192,0.46)';
     } else {
       ctx.strokeStyle = '#' + tipLight.getHexString();
-      ctx.globalAlpha = 0.18;
-      bCtx.strokeStyle = 'rgba(235,235,235,0.45)';
+      ctx.globalAlpha = 0.22;
+      bCtx.strokeStyle = 'rgba(245,245,245,0.52)';
     }
-    ctx.lineWidth = 0.7 + rng() * 0.65;
+    ctx.lineWidth = 0.58 + rng() * 0.58;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x2, y2);
     ctx.stroke();
 
-    bCtx.lineWidth = 0.85;
+    bCtx.lineWidth = 0.72;
     bCtx.beginPath();
     bCtx.moveTo(x, y);
     bCtx.lineTo(x2, y2);
@@ -848,7 +1191,9 @@ export function createCatFaceTextureSet(dna: CatDNA, maxAnisotropy: number): Cat
   bumpMap.anisotropy = maxAnisotropy;
   bumpMap.needsUpdate = true;
 
-  return { map, bumpMap };
+  const normalMap = buildNormalFromBumpCanvas(cBump, 2.0, maxAnisotropy);
+
+  return { map, bumpMap, normalMap };
 }
 
 /**
@@ -861,13 +1206,71 @@ export function createCatIrisTexture(
   patternSeed = 7711,
   useUniqueColor = false,
 ): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
+  const sc = size / 256;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
   const cx = size / 2;
   const cy = size / 2;
+
+  const paintStromaDetails = (
+    rng: () => number,
+    colBright: string,
+    colMid: string,
+    colDark: string,
+    limbusStroke: string,
+    limbusW: number,
+  ) => {
+    const fiberCount = 340;
+    for (let i = 0; i < fiberCount; i++) {
+      const ang = (i / fiberCount) * Math.PI * 2 + (rng() - 0.5) * 0.032;
+      const r0 = (22 + rng() * 18) * sc;
+      const r1 = (98 + rng() * 24) * sc;
+      const bright = rng();
+      if (bright < 0.48) ctx.strokeStyle = colBright;
+      else if (bright < 0.78) ctx.strokeStyle = colMid;
+      else ctx.strokeStyle = colDark;
+      ctx.lineWidth = (0.65 + rng() * 1.15) * sc;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      const midR = (r0 + r1) * 0.5;
+      const wob = (rng() - 0.5) * 0.04;
+      ctx.quadraticCurveTo(
+        cx + Math.cos(ang + wob) * midR,
+        cy + Math.sin(ang + wob) * midR,
+        cx + Math.cos(ang) * r1,
+        cy + Math.sin(ang) * r1,
+      );
+      ctx.stroke();
+    }
+
+    // Fine luminous inner collarette flecks
+    for (let i = 0; i < 64; i++) {
+      const ang = rng() * Math.PI * 2;
+      const rad = (44 + rng() * 64) * sc;
+      ctx.fillStyle = colBright;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, (1.1 + rng() * 2.2) * sc, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle upper eyelid ambient shadow arc for natural spherical eye depth
+    const lidGrad = ctx.createLinearGradient(0, 0, 0, size * 0.58);
+    lidGrad.addColorStop(0.0, 'rgba(12, 8, 6, 0.48)');
+    lidGrad.addColorStop(0.45, 'rgba(12, 8, 6, 0.14)');
+    lidGrad.addColorStop(1.0, 'rgba(12, 8, 6, 0)');
+    ctx.fillStyle = lidGrad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Crisp dark limbal ring framing the iris
+    ctx.strokeStyle = limbusStroke;
+    ctx.lineWidth = limbusW * sc;
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.47, 0, Math.PI * 2);
+    ctx.stroke();
+  };
 
   if (!useUniqueColor) {
     // Exact original warm golden feline iris for all previously existing cats
@@ -877,47 +1280,25 @@ export function createCatIrisTexture(
     const outerShade = new THREE.Color('#9c630c');
     const darkEdge = new THREE.Color('#3b2205');
 
-    const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, size * 0.5);
-    grad.addColorStop(0.0, '#fff2ad');
+    const grad = ctx.createRadialGradient(cx, cy, 10 * sc, cx, cy, size * 0.5);
+    grad.addColorStop(0.0, '#fff4b8');
     grad.addColorStop(0.32, '#' + innerRing.getHexString());
     grad.addColorStop(0.58, '#' + goldBase.getHexString());
     grad.addColorStop(0.84, '#' + outerShade.getHexString());
     grad.addColorStop(0.95, '#' + darkEdge.getHexString());
-    grad.addColorStop(1.0, '#140b03');
+    grad.addColorStop(1.0, '#120a03');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
 
     const rng = createRng(7711);
-    const fiberCount = 180;
-    for (let i = 0; i < fiberCount; i++) {
-      const ang = (i / fiberCount) * Math.PI * 2 + (rng() - 0.5) * 0.04;
-      const r0 = 26 + rng() * 18;
-      const r1 = 98 + rng() * 24;
-      const bright = rng();
-      if (bright < 0.48) ctx.strokeStyle = 'rgba(255, 232, 132, 0.30)';
-      else if (bright < 0.78) ctx.strokeStyle = 'rgba(196, 128, 18, 0.28)';
-      else ctx.strokeStyle = 'rgba(112, 62, 8, 0.32)';
-      ctx.lineWidth = 0.9 + rng() * 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
-      ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
-      ctx.stroke();
-    }
-
-    for (let i = 0; i < 42; i++) {
-      const ang = rng() * Math.PI * 2;
-      const rad = 48 + rng() * 60;
-      ctx.fillStyle = 'rgba(255, 240, 170, 0.26)';
-      ctx.beginPath();
-      ctx.arc(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, 1.5 + rng() * 2.8, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.strokeStyle = 'rgba(22, 14, 6, 0.78)';
-    ctx.lineWidth = 9;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.47, 0, Math.PI * 2);
-    ctx.stroke();
+    paintStromaDetails(
+      rng,
+      'rgba(255, 236, 146, 0.30)',
+      'rgba(196, 128, 18, 0.28)',
+      'rgba(104, 56, 6, 0.34)',
+      'rgba(20, 12, 5, 0.84)',
+      10,
+    );
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -933,51 +1314,28 @@ export function createCatIrisTexture(
   const innerBright = base.clone().offsetHSL((rng() - 0.5) * 0.04, 0.12, 0.24);
   const innerRing = base.clone().offsetHSL((rng() - 0.5) * 0.05, 0.16, 0.14);
   const outerShade = base.clone().offsetHSL((rng() - 0.5) * 0.04, 0.05, -0.22);
-  const darkEdge = base.clone().multiplyScalar(0.24);
+  const darkEdge = base.clone().multiplyScalar(0.22);
 
-  const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, size * 0.5);
+  const grad = ctx.createRadialGradient(cx, cy, 10 * sc, cx, cy, size * 0.5);
   grad.addColorStop(0.0, '#' + innerBright.getHexString());
   grad.addColorStop(0.28 + rng() * 0.12, '#' + innerRing.getHexString());
   grad.addColorStop(0.58, '#' + base.getHexString());
   grad.addColorStop(0.84, '#' + outerShade.getHexString());
   grad.addColorStop(0.95, '#' + darkEdge.getHexString());
-  grad.addColorStop(1.0, '#0f0d0c');
+  grad.addColorStop(1.0, '#0d0b0a');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  const fiberCount = 140 + Math.floor(rng() * 90);
   const brightFiber = innerBright.clone().lerp(new THREE.Color('#ffffff'), 0.35);
-  const darkFiber = outerShade.clone().multiplyScalar(0.55);
-  for (let i = 0; i < fiberCount; i++) {
-    const ang = (i / fiberCount) * Math.PI * 2 + (rng() - 0.5) * 0.045;
-    const r0 = 24 + rng() * 18;
-    const r1 = 98 + rng() * 24;
-    const pick = rng();
-    if (pick < 0.46) ctx.strokeStyle = `rgba(${Math.round(brightFiber.r * 255)}, ${Math.round(brightFiber.g * 255)}, ${Math.round(brightFiber.b * 255)}, 0.30)`;
-    else if (pick < 0.78) ctx.strokeStyle = `rgba(${Math.round(base.r * 255)}, ${Math.round(base.g * 255)}, ${Math.round(base.b * 255)}, 0.28)`;
-    else ctx.strokeStyle = `rgba(${Math.round(darkFiber.r * 255)}, ${Math.round(darkFiber.g * 255)}, ${Math.round(darkFiber.b * 255)}, 0.32)`;
-    ctx.lineWidth = 0.9 + rng() * 1.5;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
-    ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
-    ctx.stroke();
-  }
-
-  const flecks = 24 + Math.floor(rng() * 34);
-  for (let i = 0; i < flecks; i++) {
-    const ang = rng() * Math.PI * 2;
-    const rad = 44 + rng() * 62;
-    ctx.fillStyle = `rgba(${Math.round(brightFiber.r * 255)}, ${Math.round(brightFiber.g * 255)}, ${Math.round(brightFiber.b * 255)}, 0.25)`;
-    ctx.beginPath();
-    ctx.arc(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, 1.4 + rng() * 2.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.strokeStyle = 'rgba(18, 16, 15, 0.74)';
-  ctx.lineWidth = 7 + rng() * 5;
-  ctx.beginPath();
-  ctx.arc(cx, cy, size * 0.47, 0, Math.PI * 2);
-  ctx.stroke();
+  const darkFiber = outerShade.clone().multiplyScalar(0.52);
+  paintStromaDetails(
+    rng,
+    `rgba(${Math.round(brightFiber.r * 255)}, ${Math.round(brightFiber.g * 255)}, ${Math.round(brightFiber.b * 255)}, 0.30)`,
+    `rgba(${Math.round(base.r * 255)}, ${Math.round(base.g * 255)}, ${Math.round(base.b * 255)}, 0.28)`,
+    `rgba(${Math.round(darkFiber.r * 255)}, ${Math.round(darkFiber.g * 255)}, ${Math.round(darkFiber.b * 255)}, 0.34)`,
+    'rgba(16, 14, 13, 0.80)',
+    7 + rng() * 5,
+  );
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1033,20 +1391,21 @@ export function createCatTailTextureSet(dna: CatDNA, maxAnisotropy: number): Cat
   ctx.globalAlpha = 1;
 
   // Fine directional tail hairs sweeping toward tip
-  for (let i = 0; i < 3600; i++) {
+  for (let i = 0; i < 6200; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const len = 5 + rng() * 11;
+    const len = 5 + rng() * 12;
     const dx = (rng() - 0.5) * 2.2;
-    ctx.strokeStyle = rng() > 0.45 ? 'rgba(255,244,222,0.16)' : 'rgba(22,16,12,0.20)';
-    ctx.lineWidth = 0.9;
+    const bright = rng() > 0.44;
+    ctx.strokeStyle = bright ? 'rgba(255,244,222,0.20)' : 'rgba(20,14,10,0.26)';
+    ctx.lineWidth = 0.78;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + dx, y + len);
     ctx.stroke();
 
-    bCtx.strokeStyle = rng() > 0.5 ? 'rgba(210,210,210,0.42)' : 'rgba(42,42,42,0.42)';
-    bCtx.lineWidth = 1.0;
+    bCtx.strokeStyle = bright ? 'rgba(232,232,232,0.48)' : 'rgba(28,28,28,0.48)';
+    bCtx.lineWidth = 0.85;
     bCtx.beginPath();
     bCtx.moveTo(x, y);
     bCtx.lineTo(x + dx, y + len);
@@ -1063,7 +1422,9 @@ export function createCatTailTextureSet(dna: CatDNA, maxAnisotropy: number): Cat
   bumpMap.anisotropy = maxAnisotropy;
   bumpMap.needsUpdate = true;
 
-  return { map, bumpMap };
+  const normalMap = buildNormalFromBumpCanvas(cBump, 2.2, maxAnisotropy);
+
+  return { map, bumpMap, normalMap };
 }
 
 export interface PlaygroundPBRSet {

@@ -71,6 +71,7 @@ import {
   createHouseRoofTextures,
   createHouseWallTextures,
   createRealisticTerrainTextures,
+  createRockTextures,
   createRopeTextureSet,
   createShipDeckTextureSet,
   createShipMetalTextureSet,
@@ -78,6 +79,7 @@ import {
   createWoodTexture,
   createYarnTexture,
   type PlaygroundPBRSet,
+  type TerrainTextureSet,
 } from './textures';
 import { pickUniqueGenderedName } from '../shared/catMorphology';
 import {
@@ -367,6 +369,9 @@ interface SeesawEntity {
   state: SeesawNetState;
   displayAngle: number;
   displayAngVel: number;
+  displayRockPhase: number;
+  lastLocalRockMs: number;
+  hasServerState?: boolean;
 }
 
 interface SwingEntity {
@@ -383,6 +388,15 @@ interface SwingEntity {
   state: SwingNetState;
   displayAngles: number[];
   displayAngVels: number[];
+  hasServerState?: boolean;
+}
+
+interface SlideLUT {
+  samples: number;
+  length: number;
+  pts: Float32Array;   // (x, y, z) * (samples + 1)
+  tans: Float32Array;  // (tx, ty, tz) * (samples + 1)
+  ups: Float32Array;   // (ux, uy, uz) * (samples + 1)
 }
 
 interface SlideTowerEntity {
@@ -397,6 +411,7 @@ interface SlideTowerEntity {
   invQuat: THREE.Quaternion;
   model: SlideTowerBuildResult;
   slideEntryWorld: [THREE.Vector3, THREE.Vector3];
+  slideLuts: [SlideLUT, SlideLUT];
 }
 
 interface ShipEntity {
@@ -533,6 +548,7 @@ export class PlanetGameEngine {
   private shipSeatPbr: PlaygroundPBRSet | null = null;
   private readonly houseEntities = new Map<number, HouseEntity>();
   private houseTextures: HouseSharedTextures | null = null;
+  private rockTextures: TerrainTextureSet | null = null;
   private ownedHouseKeys = new Set<number>();
   private currentIndoorHouseId: number | null = null;
   private indoorAudioFactor = 0;
@@ -656,6 +672,7 @@ export class PlanetGameEngine {
     }>;
   } | null = null;
   private lastNearbyShipSig = '';
+  private shipPromptsVisible = false;
   private readonly onShipSeatPrompts?: (prompts: ShipSeatScreenPrompt[]) => void;
   private standingOnShipId: number | null = null;
   private shipThrustUp = false;
@@ -679,11 +696,13 @@ export class PlanetGameEngine {
   private dragLastY = 0;
   private pendingCamYaw = 0;
   private pendingCamPitch = 0;
-  // Smooth deltaTime & playground feel state
-  private smoothedDelta = 1 / 60;
+  // Crisp real-time frame delta & playground feel state
+  private lastTickNowMs = 0;
   private readonly slideSmoothQuat = new THREE.Quaternion();
   private slideHasQuat = false;
   private slideBankRoll = 0;
+  private slideEntryBlend = 1;
+  private readonly slideEntryStartPos = new THREE.Vector3();
   private readonly slidePrevTan = new THREE.Vector3();
   private readonly swingPivotWorldTmp = new THREE.Vector3();
   private lastSwingKeyPumpMs = 0;
@@ -781,11 +800,11 @@ export class PlanetGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2.0));
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
@@ -1093,10 +1112,11 @@ export class PlanetGameEngine {
     const mat = new THREE.MeshStandardMaterial({
       map: texSet.albedoMap,
       normalMap: texSet.normalMap,
-      normalScale: new THREE.Vector2(1.28, 1.28),
+      normalScale: new THREE.Vector2(1.55, 1.55),
       roughnessMap: texSet.roughnessMap,
-      roughness: 0.88,
+      roughness: 0.90,
       metalness: 0.03,
+      envMapIntensity: 0.56,
       vertexColors: true,
     });
 
@@ -1228,10 +1248,11 @@ export class PlanetGameEngine {
     const mat = new THREE.MeshStandardMaterial({
       map: texSet.albedoMap,
       normalMap: texSet.normalMap,
-      normalScale: new THREE.Vector2(1.45, 1.45),
+      normalScale: new THREE.Vector2(1.65, 1.65),
       roughnessMap: texSet.roughnessMap,
-      roughness: 0.94,
+      roughness: 0.95,
       metalness: 0.02,
+      envMapIntensity: 0.52,
       vertexColors: true,
     });
     const p2Mesh = new THREE.Mesh(geo, mat);
@@ -1880,29 +1901,38 @@ export class PlanetGameEngine {
     const woodTex = createWoodTexture(this.maxAnisotropy);
     const yarnTex = createYarnTexture(this.maxAnisotropy);
 
+    const rockTex = createRockTextures(this.maxAnisotropy);
+    this.rockTextures = rockTex;
+
     const trunkMat = new THREE.MeshStandardMaterial({
       map: barkTex.map,
       bumpMap: barkTex.bumpMap,
-      bumpScale: 0.18,
-      roughness: 0.92,
+      bumpScale: 0.28,
+      roughness: 0.94,
       metalness: 0.0,
+      envMapIntensity: 0.45,
     });
     const canopyMat = new THREE.MeshStandardMaterial({
       map: blossomTex,
       color: 0xffffff,
-      roughness: 0.72,
+      roughness: 0.76,
       metalness: 0.0,
+      envMapIntensity: 0.55,
     });
     const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x7b7772,
-      roughness: 0.90,
+      map: rockTex.albedoMap,
+      normalMap: rockTex.normalMap,
+      normalScale: new THREE.Vector2(1.55, 1.55),
+      roughnessMap: rockTex.roughnessMap,
+      roughness: 0.96,
       metalness: 0.04,
-      flatShading: true,
+      envMapIntensity: 0.72,
     });
     const woodMat = new THREE.MeshStandardMaterial({
       map: woodTex,
-      roughness: 0.84,
+      roughness: 0.80,
       metalness: 0.02,
+      envMapIntensity: 0.60,
     });
     const platformTopMat = new THREE.MeshStandardMaterial({
       color: 0xd98fa6,
@@ -2151,16 +2181,86 @@ export class PlanetGameEngine {
       });
     });
 
-    // 2. Natural Boulders / Rocks across the spherical terrain
-    const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+    // 2. Natural Organic Granite Boulders & Shoreline Stones (displaced + seamless box-projected rock UVs)
+    const buildOrganicBoulderGeo = (seed: number): THREE.BufferGeometry => {
+      const base = new THREE.IcosahedronGeometry(1, 1);
+      const bPos = base.attributes.position as THREE.BufferAttribute;
+      for (let vi = 0; vi < bPos.count; vi++) {
+        let x = bPos.getX(vi);
+        let y = bPos.getY(vi);
+        let z = bPos.getZ(vi);
+        const len = Math.hypot(x, y, z) || 1;
+        x /= len; y /= len; z /= len;
+        // Layered faceted cleavage planes + organic erosion
+        const f1 = Math.sin(x * 3.1 + seed) * Math.cos(y * 2.7 - seed * 0.6) * Math.sin(z * 2.9 + seed * 0.4);
+        const f2 = Math.abs(Math.sin(x * 5.2 - z * 4.6 + seed * 1.7)) - 0.45;
+        const f3 = Math.cos(y * 6.4 + x * 4.1 - seed) * 0.5;
+        let disp = 0.88 + f1 * 0.16 - f2 * 0.12 + f3 * 0.06;
+        // Slightly flatten underside so rocks seat naturally into the soil
+        if (y < -0.25) disp *= 1.0 - (Math.min(1, (-y - 0.25) / 0.75)) * 0.20;
+        bPos.setXYZ(vi, x * disp, y * disp, z * disp);
+      }
+      base.computeVertexNormals();
+      // Preserve smooth organic normals while assigning seamless triplanar-style UVs per triangle
+      const geo = base.toNonIndexed();
+      base.dispose();
+      const gPos = geo.attributes.position as THREE.BufferAttribute;
+      const uvs = new Float32Array(gPos.count * 2);
+      const a = new THREE.Vector3();
+      const b = new THREE.Vector3();
+      const c = new THREE.Vector3();
+      const ab = new THREE.Vector3();
+      const ac = new THREE.Vector3();
+      const fn = new THREE.Vector3();
+      for (let t = 0; t < gPos.count; t += 3) {
+        a.fromBufferAttribute(gPos, t);
+        b.fromBufferAttribute(gPos, t + 1);
+        c.fromBufferAttribute(gPos, t + 2);
+        ab.subVectors(b, a);
+        ac.subVectors(c, a);
+        fn.crossVectors(ab, ac);
+        const ax = Math.abs(fn.x);
+        const ay = Math.abs(fn.y);
+        const az = Math.abs(fn.z);
+        for (let k = 0; k < 3; k++) {
+          const vi = t + k;
+          const vx = gPos.getX(vi);
+          const vy = gPos.getY(vi);
+          const vz = gPos.getZ(vi);
+          if (ax >= ay && ax >= az) {
+            uvs[vi * 2] = vz * 0.55 + 0.5;
+            uvs[vi * 2 + 1] = vy * 0.55 + 0.5;
+          } else if (ay >= ax && ay >= az) {
+            uvs[vi * 2] = vx * 0.55 + 0.5;
+            uvs[vi * 2 + 1] = vz * 0.55 + 0.5;
+          } else {
+            uvs[vi * 2] = vx * 0.55 + 0.5;
+            uvs[vi * 2 + 1] = vy * 0.55 + 0.5;
+          }
+        }
+      }
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.computeBoundingSphere();
+      return geo;
+    };
+
+    const rockGeo = buildOrganicBoulderGeo(1.7);
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, props.rocks.length);
     rockInst.castShadow = true;
     rockInst.receiveShadow = true;
 
+    const rockPalette = [
+      new THREE.Color('#d8d4ce'), // light weathered granite
+      new THREE.Color('#b6b0a7'), // neutral fieldstone
+      new THREE.Color('#c8bcae'), // warm sandstone-grey
+      new THREE.Color('#9ea2a6'), // cool river slate
+      new THREE.Color('#b9bea8'), // faint mossy stone
+    ];
+
     props.rocks.forEach((rk, i) => {
       const dir = new THREE.Vector3(rk.dir.x, rk.dir.y, rk.dir.z).normalize();
       const baseR = getPlanetSurfaceRadius(dir.x, dir.y, dir.z);
-      const centerPos = dir.clone().multiplyScalar(baseR + rk.radius * rk.squashY * 0.35);
+      const centerPos = dir.clone().multiplyScalar(baseR + rk.radius * rk.squashY * 0.32);
 
       this.rockColliders.push({
         dir,
@@ -2175,13 +2275,57 @@ export class PlanetGameEngine {
       dummy.scale.set(rk.radius, rk.radius * rk.squashY, rk.radius * 0.92);
       dummy.updateMatrix();
       rockInst.setMatrixAt(i, dummy.matrix);
-      tmpTint.setHSL(0.08, 0.05, 0.72 + (i % 5) * 0.05);
+      tmpTint.copy(rockPalette[i % rockPalette.length]);
+      tmpTint.offsetHSL(((i % 7) - 3) * 0.008, 0, ((i % 5) - 2) * 0.032);
       rockInst.setColorAt(i, tmpTint);
     });
     rockInst.instanceMatrix.needsUpdate = true;
     if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
     rockInst.computeBoundingSphere();
     this.scene.add(rockInst);
+
+    // Subtle natural shoreline stones hugging each pond rim (decorative low pebbles)
+    const pondStoneCount = props.ponds.length * 18;
+    if (pondStoneCount > 0) {
+      const pondStoneInst = new THREE.InstancedMesh(rockGeo, rockMat, pondStoneCount);
+      pondStoneInst.castShadow = false;
+      pondStoneInst.receiveShadow = true;
+      let pIdx = 0;
+      const tmpT1 = new THREE.Vector3();
+      const tmpT2 = new THREE.Vector3();
+      props.ponds.forEach((p, pi) => {
+        const dir = new THREE.Vector3(p.dir.x, p.dir.y, p.dir.z).normalize();
+        if (Math.abs(dir.y) < 0.9) tmpT1.set(0, 1, 0).cross(dir).normalize();
+        else tmpT1.set(1, 0, 0).cross(dir).normalize();
+        tmpT2.crossVectors(dir, tmpT1).normalize();
+        for (let k = 0; k < 18; k++) {
+          const ang = (k / 18) * Math.PI * 2 + Math.sin(k * 3.1 + pi) * 0.14;
+          const distM = p.radius * (0.94 + Math.sin(k * 5.7) * 0.08);
+          const sDir = dir
+            .clone()
+            .multiplyScalar(PLANET_RADIUS)
+            .addScaledVector(tmpT1, Math.cos(ang) * distM)
+            .addScaledVector(tmpT2, Math.sin(ang) * distM)
+            .normalize();
+          const sR = getPlanetSurfaceRadius(sDir.x, sDir.y, sDir.z);
+          const sz = 0.28 + ((k * 37 + pi * 13) % 10) * 0.048;
+          const sq = new THREE.Quaternion().setFromUnitVectors(this._worldUpConst, sDir);
+          sq.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0.1, ang + k * 0.7, 0.08)));
+          dummy.position.copy(sDir).multiplyScalar(sR + sz * 0.16);
+          dummy.quaternion.copy(sq);
+          dummy.scale.set(sz * 1.25, sz * 0.56, sz * 0.95);
+          dummy.updateMatrix();
+          pondStoneInst.setMatrixAt(pIdx, dummy.matrix);
+          tmpTint.copy(rockPalette[(pIdx + 2) % rockPalette.length]).multiplyScalar(0.84);
+          pondStoneInst.setColorAt(pIdx, tmpTint);
+          pIdx++;
+        }
+      });
+      pondStoneInst.instanceMatrix.needsUpdate = true;
+      if (pondStoneInst.instanceColor) pondStoneInst.instanceColor.needsUpdate = true;
+      pondStoneInst.computeBoundingSphere();
+      this.scene.add(pondStoneInst);
+    }
 
     // 3. Bouncing Trampolines (composite frame + mat + 4 support legs)
     props.trampolines.forEach((tr) => {
@@ -2413,6 +2557,8 @@ export class PlanetGameEngine {
         },
         displayAngle: 0,
         displayAngVel: 0,
+        displayRockPhase: 0,
+        lastLocalRockMs: 0,
       });
     });
 
@@ -2480,6 +2626,31 @@ export class PlanetGameEngine {
       const entry0 = model.slides[0].entryLocal.clone().applyQuaternion(quat).add(basePos);
       const entry1 = model.slides[1].entryLocal.clone().applyQuaternion(quat).add(basePos);
 
+      const buildSlideLut = (slideObj: { curve: THREE.CatmullRomCurve3; length: number }): SlideLUT => {
+        const samples = 160;
+        const pts = new Float32Array((samples + 1) * 3);
+        const tans = new Float32Array((samples + 1) * 3);
+        const ups = new Float32Array((samples + 1) * 3);
+        const p = new THREE.Vector3();
+        const t = new THREE.Vector3();
+        const r = new THREE.Vector3();
+        const u = new THREE.Vector3();
+        for (let i = 0; i <= samples; i++) {
+          const frac = i / samples;
+          slideObj.curve.getPointAt(frac, p);
+          slideObj.curve.getTangentAt(frac, t).normalize();
+          r.crossVectors(this._worldUpConst, t);
+          if (r.lengthSq() < 1e-4) r.set(1, 0, 0);
+          r.normalize();
+          u.crossVectors(t, r).normalize();
+          const b = i * 3;
+          pts[b] = p.x; pts[b + 1] = p.y; pts[b + 2] = p.z;
+          tans[b] = t.x; tans[b + 1] = t.y; tans[b + 2] = t.z;
+          ups[b] = u.x; ups[b + 1] = u.y; ups[b + 2] = u.z;
+        }
+        return { samples, length: slideObj.length, pts, tans, ups };
+      };
+
       this.slideTowerEntities.push({
         id: twData.id,
         dir,
@@ -2492,6 +2663,7 @@ export class PlanetGameEngine {
         invQuat,
         model,
         slideEntryWorld: [entry0, entry1],
+        slideLuts: [buildSlideLut(model.slides[0]), buildSlideLut(model.slides[1])],
       });
     });
 
@@ -3061,6 +3233,9 @@ export class PlanetGameEngine {
       if (ent) {
         ent.state = ss;
         ent.displayAngle = ss.angle;
+        ent.displayAngVel = ss.angularVel;
+        ent.displayRockPhase = ss.rockPhase;
+        ent.hasServerState = true;
         ent.model.beamPivot.rotation.z = -ss.angle;
         ent.model.group.updateMatrixWorld(true);
       }
@@ -3071,6 +3246,7 @@ export class PlanetGameEngine {
         ent.state = sw;
         ent.displayAngles = [...sw.angles];
         ent.displayAngVels = [...sw.angVels];
+        ent.hasServerState = true;
         sw.angles.forEach((ang, idx) => {
           ent.model.pivots[idx].rotation.x = ang;
         });
@@ -3705,6 +3881,7 @@ export class PlanetGameEngine {
     const ent = this.seesawEntities.get(ss.id);
     if (!ent) return;
     ent.state = ss;
+    ent.hasServerState = true;
     if (this.activeSeesawRide && this.activeSeesawRide.id === ss.id) {
       const seatArr = this.activeSeesawRide.side === 'A' ? ss.seatsA : ss.seatsB;
       if (seatArr[this.activeSeesawRide.seatIdx] !== this.multiplayer.playerId) {
@@ -3718,28 +3895,7 @@ export class PlanetGameEngine {
     const ent = this.swingEntities.get(sw.id);
     if (!ent) return;
     ent.state = sw;
-
-    // Smooth drift reconciliation with local grace window so rapid pumping NEVER stutters!
-    const nowMs = performance.now();
-    const localRidingIdx =
-      this.activeSwingRide && this.activeSwingRide.id === sw.id
-        ? this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx
-        : -1;
-    const inLocalPumpGrace = nowMs - this.lastLocalSwingPumpMs < 420;
-
-    for (let i = 0; i < sw.angles.length; i++) {
-      if (i === localRidingIdx && inLocalPumpGrace) continue;
-      const angDiff = sw.angles[i] - ent.displayAngles[i];
-      const velDiff = sw.angVels[i] - ent.displayAngVels[i];
-      if (Math.abs(angDiff) > 0.75) {
-        ent.displayAngles[i] = sw.angles[i];
-        ent.displayAngVels[i] = sw.angVels[i];
-      } else {
-        const k = i === localRidingIdx ? 0.05 : 0.16;
-        ent.displayAngles[i] += angDiff * k;
-        ent.displayAngVels[i] += velDiff * (i === localRidingIdx ? 0.07 : 0.22);
-      }
-    }
+    ent.hasServerState = true;
 
     if (this.activeSwingRide && this.activeSwingRide.id === sw.id) {
       const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
@@ -3781,14 +3937,14 @@ export class PlanetGameEngine {
       const ent = this.swingEntities.get(res.id);
       if (ent) {
         const gIdx = res.level * 3 + res.seatIdx;
-        if (Math.abs(ent.displayAngVels[gIdx]) < 0.35) {
-          ent.displayAngVels[gIdx] = ent.state.angVels[gIdx] || 0.65;
+        if (Math.abs(ent.displayAngVels[gIdx]) < 0.45) {
+          ent.displayAngVels[gIdx] = ent.state.angVels[gIdx] || -1.15;
         }
-        // Frame camera gently behind the cat looking forward along the swing direction
+        // Frame camera cleanly behind the cat looking forward along the swing direction
         const swingFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(ent.quat);
         this.reorthogonalizeTangent(swingFwd, ent.dir);
         this.camForwardBasis.copy(swingFwd);
-        this.camPitch = Math.max(0.18, Math.min(0.42, this.camPitch));
+        this.camPitch = Math.max(0.14, Math.min(0.32, this.camPitch));
       }
       this.audio.playJump(false);
     }
@@ -4365,7 +4521,6 @@ export class PlanetGameEngine {
         this.nearbySeesaw = null;
         this.nearbySwing = null;
         this.nearbySlide = null;
-        ent.model.group.updateMatrixWorld(true);
         const anchor =
           this.activeSeesawRide.side === 'A'
             ? ent.model.seatAnchorsA[this.activeSeesawRide.seatIdx]
@@ -4415,7 +4570,6 @@ export class PlanetGameEngine {
         this.nearbySeesaw = null;
         this.nearbySwing = null;
         this.nearbySlide = null;
-        ent.model.group.updateMatrixWorld(true);
         const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
         const anchor = ent.model.seatAnchors[gIdx];
         if (anchor) {
@@ -4443,6 +4597,9 @@ export class PlanetGameEngine {
             isRunning: false,
             isRagdoll: false,
             isSitting: true,
+            swingAngle: ent.displayAngles[gIdx],
+            swingVel: ent.displayAngVels[gIdx],
+            isPumpingSwing: Boolean(this.swingPumpHeld || this.keys.has('KeyW') || this.keys.has('ArrowUp')),
             emote: this.currentEmote,
             emoteTimeLeft: this.emoteTimeLeft,
             targetPitchSlope: 0,
@@ -4465,7 +4622,6 @@ export class PlanetGameEngine {
         this.nearbySlide = null;
         this.nearbyShip = null;
         this.standingOnShipId = null;
-        ent.model.group.updateMatrixWorld(true);
         const anchor = ent.model.seatAnchors[this.activeShipRide.seatIdx];
         if (anchor) {
           anchor.getWorldPosition(this.playerPos);
@@ -5266,8 +5422,6 @@ export class PlanetGameEngine {
     }
     this.prevRadialForClimb = curRForStats;
 
-    this.updateProximityPrompt();
-
     updateCatAnimation(this.localRig, {
       delta,
       elapsed: this.totalElapsed,
@@ -5307,118 +5461,181 @@ export class PlanetGameEngine {
       }
     }
 
-    // Natural seesaw physics with soft elastic rubber-bumper ground bounce!
+    // 100% fluid client-predicted seesaw physics (matches server 1:1, zero rubber-banding!)
+    const nowMsPg = performance.now();
     for (const ss of this.seesawEntities.values()) {
-      if (!this.connected) {
-        const nA = ss.state.seatsA.filter(Boolean).length;
-        const nB = ss.state.seatsB.filter(Boolean).length;
-        const diff = nA - nB;
-        let ang = ss.state.angle;
-        let vel = ss.state.angularVel;
-        for (let s = 0; s < subSteps; s++) {
-          if (nA === 0 && nB === 0) {
-            vel += (-13.0 * ang - 5.2 * vel) * subDt;
-            ss.state.rockPhase = 0;
-          } else if (diff === 0) {
-            ss.state.rockPhase += subDt * 2.1;
-            const target = Math.sin(ss.state.rockPhase) * (seesawMaxAng * 0.88);
-            vel += (-10.5 * (ang - target) - 2.4 * vel) * subDt;
+      const nA = ss.state.seatsA.filter(Boolean).length;
+      const nB = ss.state.seatsB.filter(Boolean).length;
+      const diff = nA - nB;
+      const prevDispAng = ss.displayAngle;
+      let ang = ss.displayAngle;
+      let vel = ss.displayAngVel;
+
+      for (let s = 0; s < subSteps; s++) {
+        if (nA === 0 && nB === 0) {
+          vel += (-14.0 * ang - 5.5 * vel) * subDt;
+          ss.displayRockPhase = 0;
+        } else if (diff === 0) {
+          ss.displayRockPhase += subDt * 2.1;
+          const target = Math.sin(ss.displayRockPhase) * (seesawMaxAng * 0.85);
+          vel += (-10.0 * (ang - target) - 2.6 * vel) * subDt;
+        } else if (nA === 0 || nB === 0) {
+          const heavy = Math.max(nA, nB);
+          const sign = Math.sign(diff);
+          const target = sign * seesawMaxAng;
+          const stiff = heavy === 1 ? 10 : heavy === 2 ? 22 : 38;
+          const damp = heavy === 1 ? 5.2 : heavy === 2 ? 4.4 : 4.2;
+          vel += (-stiff * (ang - target) - damp * vel) * subDt;
+          ss.displayRockPhase = 0;
+        } else {
+          const absDiff = Math.abs(diff);
+          const heavy = Math.max(nA, nB);
+          const sign = Math.sign(diff);
+          const target = sign * seesawMaxAng;
+          if (ss.displayRockPhase > 0 && ss.displayRockPhase < 2.4) {
+            ss.displayRockPhase += subDt;
+            const tug = Math.sin(ss.displayRockPhase * 5.2) * (1 - ss.displayRockPhase / 2.4) * (absDiff >= 2 ? 0.08 : 0.16);
+            const tugTarget = target * (0.35 + 0.65 * (ss.displayRockPhase / 2.4)) - sign * tug;
+            const speedStiff = absDiff >= 2 ? 28 : heavy === 3 ? 16 : 11;
+            vel += (-speedStiff * (ang - tugTarget) - 4.0 * vel) * subDt;
           } else {
-            const heavy = Math.max(nA, nB);
-            const sign = Math.sign(diff);
-            const target = sign * seesawMaxAng;
-            const stiff = heavy === 1 ? 11 : heavy === 2 ? 22 : 34;
-            const damp = heavy === 1 ? 4.4 : heavy === 2 ? 4.0 : 3.8;
-            vel += (-stiff * (ang - target) - damp * vel) * subDt;
-            ss.state.rockPhase = 0;
-          }
-          ang += vel * subDt;
-          if (ang > seesawMaxAng) {
-            ang = seesawMaxAng;
-            vel = Math.abs(vel) > 0.16 ? -Math.abs(vel) * 0.34 : 0;
-          } else if (ang < -seesawMaxAng) {
-            ang = -seesawMaxAng;
-            vel = Math.abs(vel) > 0.16 ? Math.abs(vel) * 0.34 : 0;
+            const speedStiff = absDiff >= 2 ? 32 : heavy === 3 ? 24 : 15;
+            const damp = absDiff >= 2 ? 4.2 : 4.8;
+            vel += (-speedStiff * (ang - target) - damp * vel) * subDt;
           }
         }
+        ang += vel * subDt;
+        if (ang > seesawMaxAng) {
+          ang = seesawMaxAng;
+          vel = Math.abs(vel) > 0.18 ? -Math.abs(vel) * 0.34 : 0;
+        } else if (ang < -seesawMaxAng) {
+          ang = -seesawMaxAng;
+          vel = Math.abs(vel) > 0.18 ? Math.abs(vel) * 0.34 : 0;
+        }
+      }
+      if (Math.abs(ang) < 0.001 && Math.abs(vel) < 0.002 && nA === 0 && nB === 0) {
+        ang = 0;
+        vel = 0;
+      }
+
+      // Gentle frame-synced server drift reconciliation (never snaps or pulls backward during play!)
+      if (this.connected && ss.hasServerState && nowMsPg - ss.lastLocalRockMs > 380) {
+        const err = ss.state.angle - ang;
+        const absErr = Math.abs(err);
+        if (absErr > 0.45) {
+          ang = ss.state.angle;
+          vel = ss.state.angularVel;
+          ss.displayRockPhase = ss.state.rockPhase;
+        } else if (absErr > 0.025) {
+          const blend = 1 - Math.exp(-3.2 * dt);
+          ang += err * blend;
+          vel += (ss.state.angularVel - vel) * blend;
+        }
+      }
+
+      ss.displayAngle = ang;
+      ss.displayAngVel = vel;
+      if (!this.connected) {
         ss.state.angle = ang;
         ss.state.angularVel = vel;
-        ss.displayAngle = ang;
-        ss.displayAngVel = vel;
-      } else {
-        // Online: smooth spring-damped tracking between 20Hz packets (zero jitter!)
-        const kPos = 1 - Math.exp(-15 * dt);
-        const kVel = 1 - Math.exp(-12 * dt);
-        ss.displayAngVel = THREE.MathUtils.lerp(ss.displayAngVel, ss.state.angularVel, kVel);
-        ss.displayAngle += ss.displayAngVel * dt;
-        ss.displayAngle = THREE.MathUtils.lerp(ss.displayAngle, ss.state.angle, kPos);
+        ss.state.rockPhase = ss.displayRockPhase;
       }
-      ss.model.beamPivot.rotation.z = -ss.displayAngle;
-      ss.model.group.updateMatrixWorld(true);
+
+      const isRidingThis = Boolean(this.activeSeesawRide && this.activeSeesawRide.id === ss.id);
+      if (Math.abs(ang - prevDispAng) > 0.0001 || isRidingThis) {
+        ss.model.beamPivot.rotation.z = -ang;
+        ss.model.group.updateMatrixWorld(true);
+      }
     }
 
-    // Smooth continuous resonance pendulum physics for 3-tier swings
-    const maxAngle = 1.48;
+    // Natural real-world pendulum physics for 3-tier swings (matches server 1:1!)
+    // Short & lively initial arcs; progressively faster & higher as player pumps!
+    const swingGOverL = 12.2;
+    const swingTargetAng = 1.38;
+    const swingMaxAng = 1.44;
+    const swingMaxVel = 5.10;
+    const swingLinDrag = 0.085;
+    const swingQuadDrag = 0.042;
+    const swingMaxEnergy = swingGOverL * (1 - Math.cos(swingTargetAng));
+
     const keyHoldPump = Boolean(this.activeSwingRide && (this.keys.has('KeyW') || this.keys.has('ArrowUp')));
     const holdingPump = Boolean(this.activeSwingRide && (this.swingPumpHeld || keyHoldPump));
 
-    if (holdingPump && this.activeSwingRide) {
-      const ent = this.swingEntities.get(this.activeSwingRide.id);
-      if (ent) {
-        const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
-        const curAng = ent.displayAngles[gIdx];
-        const curVel = ent.displayAngVels[gIdx];
-        const dir =
-          Math.abs(curAng) > maxAngle * 0.78 && Math.sign(curAng) === Math.sign(curVel)
-            ? -Math.sign(curAng)
-            : Math.abs(curVel) > 0.05
-              ? Math.sign(curVel)
-              : curAng <= 0
-                ? 1
-                : -1;
-        // Continuous silky torque in phase with pendulum motion (feels like real legs pumping!)
-        ent.displayAngVels[gIdx] = Math.max(-4.55, Math.min(4.55, curVel + dir * 3.15 * dt));
-      }
-      const nowMs = performance.now();
-      if (this.connected && nowMs - this.lastSwingKeyPumpMs >= 260) {
-        this.lastSwingKeyPumpMs = nowMs;
-        this.lastLocalSwingPumpMs = nowMs;
-        this.multiplayer.pumpSwing();
-      }
+    if (holdingPump && this.activeSwingRide && this.connected && nowMsPg - this.lastSwingKeyPumpMs >= 220) {
+      this.lastSwingKeyPumpMs = nowMsPg;
+      this.lastLocalSwingPumpMs = nowMsPg;
+      this.multiplayer.pumpSwing();
     }
 
+    const inLocalPumpGrace = holdingPump || nowMsPg - this.lastLocalSwingPumpMs < 460;
     for (const sw of this.swingEntities.values()) {
+      const localRidingIdx =
+        this.activeSwingRide && this.activeSwingRide.id === sw.id
+          ? this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx
+          : -1;
+      let anyMoved = localRidingIdx !== -1;
+
       for (let i = 0; i < sw.displayAngles.length; i++) {
-        let ang = sw.displayAngles[i];
+        const prevAng = sw.displayAngles[i];
+        let ang = prevAng;
         let vel = sw.displayAngVels[i];
-        if (Math.abs(ang) < 0.0008 && Math.abs(vel) < 0.002) {
+        const isLocalHolding = holdingPump && i === localRidingIdx;
+        if (Math.abs(ang) < 0.0008 && Math.abs(vel) < 0.002 && !isLocalHolding) {
           ang = 0;
           vel = 0;
         } else {
           for (let s = 0; s < subSteps; s++) {
-            // Soft progressive cubic apex cushion prevents any abrupt wall-bounce at high arc!
-            const absRatio = Math.max(0, (Math.abs(ang) - maxAngle * 0.78) / (maxAngle * 0.22));
-            const apexCushion =
-              absRatio > 0 && Math.sign(vel) === Math.sign(ang)
-                ? -Math.sign(ang) * absRatio * absRatio * 14.0
-                : 0;
-            const acc = -6.2 * Math.sin(ang) - 0.14 * vel + apexCushion;
-            vel += acc * subDt;
+            let pumpAcc = 0;
+            if (isLocalHolding) {
+              const energy = 0.5 * vel * vel + swingGOverL * (1 - Math.cos(ang));
+              const headroom = Math.max(0, 1 - energy / swingMaxEnergy);
+              const phase = 0.38 + 0.62 * Math.pow(Math.max(0, Math.cos(ang)), 1.25);
+              const dir =
+                Math.abs(vel) > 0.12
+                  ? Math.sign(vel)
+                  : Math.abs(ang) > 0.08
+                    ? -Math.sign(ang)
+                    : -1;
+              pumpAcc = dir * 3.65 * phase * Math.pow(headroom, 0.72);
+            }
+            const drag = -(swingLinDrag + swingQuadDrag * Math.abs(vel)) * vel;
+            const acc = -swingGOverL * Math.sin(ang) + drag + pumpAcc;
+            vel = Math.max(-swingMaxVel, Math.min(swingMaxVel, vel + acc * subDt));
             ang += vel * subDt;
-            if (ang > maxAngle) {
-              ang = maxAngle;
-              vel = -Math.max(0.18, Math.abs(vel) * 0.45);
-            } else if (ang < -maxAngle) {
-              ang = -maxAngle;
-              vel = Math.max(0.18, Math.abs(vel) * 0.45);
+            if (ang > swingMaxAng) {
+              ang = swingMaxAng;
+              if (vel > 0) vel = -vel * 0.12;
+            } else if (ang < -swingMaxAng) {
+              ang = -swingMaxAng;
+              if (vel < 0) vel = -vel * 0.12;
             }
           }
         }
+
+        // Silky frame-synced drift reconciliation ONLY inside tick (zero WS async jumps!)
+        if (this.connected && sw.hasServerState && !(i === localRidingIdx && inLocalPumpGrace)) {
+          const err = sw.state.angles[i] - ang;
+          const absErr = Math.abs(err);
+          if (absErr > 0.95) {
+            ang = sw.state.angles[i];
+            vel = sw.state.angVels[i];
+          } else if (absErr > 0.03) {
+            const blend = 1 - Math.exp(-(i === localRidingIdx ? 2.4 : 5.0) * dt);
+            ang += err * blend;
+            vel += (sw.state.angVels[i] - vel) * blend;
+          }
+        }
+
         sw.displayAngles[i] = ang;
         sw.displayAngVels[i] = vel;
-        sw.model.pivots[i].rotation.x = ang;
+        if (Math.abs(ang - prevAng) > 0.0001) {
+          sw.model.pivots[i].rotation.x = ang;
+          anyMoved = true;
+        }
       }
-      sw.model.group.updateMatrixWorld(true);
+      if (anyMoved) {
+        sw.model.group.updateMatrixWorld(true);
+      }
     }
 
     // Smoothly animate house doors, interior sliding latch bolts, and distinct hanging keys
@@ -5809,6 +6026,36 @@ export class PlanetGameEngine {
     }
   }
 
+  private sampleSlideLut(
+    lut: SlideLUT,
+    distAlong: number,
+    outPt: THREE.Vector3,
+    outTan: THREE.Vector3,
+    outUp: THREE.Vector3,
+  ): void {
+    const fIdx = THREE.MathUtils.clamp((distAlong / Math.max(1e-4, lut.length)) * lut.samples, 0, lut.samples);
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(lut.samples, i0 + 1);
+    const t = fIdx - i0;
+    const b0 = i0 * 3;
+    const b1 = i1 * 3;
+    outPt.set(
+      lut.pts[b0] + (lut.pts[b1] - lut.pts[b0]) * t,
+      lut.pts[b0 + 1] + (lut.pts[b1 + 1] - lut.pts[b0 + 1]) * t,
+      lut.pts[b0 + 2] + (lut.pts[b1 + 2] - lut.pts[b0 + 2]) * t,
+    );
+    outTan.set(
+      lut.tans[b0] + (lut.tans[b1] - lut.tans[b0]) * t,
+      lut.tans[b0 + 1] + (lut.tans[b1 + 1] - lut.tans[b0 + 1]) * t,
+      lut.tans[b0 + 2] + (lut.tans[b1 + 2] - lut.tans[b0 + 2]) * t,
+    ).normalize();
+    outUp.set(
+      lut.ups[b0] + (lut.ups[b1] - lut.ups[b0]) * t,
+      lut.ups[b0 + 1] + (lut.ups[b1 + 1] - lut.ups[b0 + 1]) * t,
+      lut.ups[b0 + 2] + (lut.ups[b1 + 2] - lut.ups[b0 + 2]) * t,
+    ).normalize();
+  }
+
   private stepActiveSlide(delta: number): void {
     const ride = this.activeSlideRide;
     if (!ride || !this.localRig) return;
@@ -5817,28 +6064,26 @@ export class PlanetGameEngine {
       this.activeSlideRide = null;
       return;
     }
-    const slide = tower.model.slides[ride.slideIdx];
-    const subSteps = 2;
+    const lut = tower.slideLuts[ride.slideIdx];
+    const subSteps = 4;
     const subDt = delta / subSteps;
+    const ptLocal = this._v2;
     const tangentLocal = this._v1;
+    const upLocal = this._v4;
 
     for (let s = 0; s < subSteps; s++) {
-      const tCur = THREE.MathUtils.clamp(ride.distAlong / slide.length, 0, 1);
-      slide.curve.getTangentAt(tCur, tangentLocal).normalize();
-      // Natural slope-driven gravity acceleration with soft aerodynamic drag — never stalls on flat bottom!
+      this.sampleSlideLut(lut, ride.distAlong, ptLocal, tangentLocal, upLocal);
       const slopeDrop = Math.max(0.0, -tangentLocal.y);
-      const accel = slopeDrop * 24.5 + 2.2 - ride.speed * 0.25;
-      ride.speed = Math.min(25.0, Math.max(3.6, ride.speed + accel * subDt));
+      const accel = slopeDrop * 24.5 + 2.4 - ride.speed * 0.24;
+      ride.speed = Math.min(26.0, Math.max(4.2, ride.speed + accel * subDt));
       ride.distAlong += ride.speed * subDt;
-      if (ride.distAlong >= slide.length) break;
+      if (ride.distAlong >= lut.length) break;
     }
 
-    if (ride.distAlong >= slide.length) {
-      // Seamless glide off the bottom ramp onto the grass — zero pop, zero snag, natural momentum!
-      const exitLocal = this._v2;
-      slide.curve.getPointAt(1, exitLocal);
-      slide.curve.getTangentAt(1, tangentLocal).normalize();
-      const exitWorld = exitLocal.applyQuaternion(tower.quat).add(tower.basePos);
+    if (ride.distAlong >= lut.length) {
+      // Seamless glide off the bottom ramp onto the grass — zero pop, zero snag!
+      this.sampleSlideLut(lut, lut.length, ptLocal, tangentLocal, upLocal);
+      const exitWorld = ptLocal.applyQuaternion(tower.quat).add(tower.basePos);
       const exitDir = this._v3.copy(tangentLocal).applyQuaternion(tower.quat).normalize();
       this.playerPos.copy(exitWorld);
       this.playerUp.copy(this.playerPos).normalize();
@@ -5846,7 +6091,7 @@ export class PlanetGameEngine {
       this.playerPos.copy(this.playerUp).multiplyScalar(Math.max(gR, this.playerPos.length()));
       this.reorthogonalizeTangent(exitDir, this.playerUp);
       this.playerForward.copy(exitDir);
-      this.playerVel.copy(exitDir).multiplyScalar(Math.min(12.8, ride.speed * 0.64));
+      this.playerVel.copy(exitDir).multiplyScalar(Math.min(13.5, ride.speed * 0.68));
       this.isGrounded = true;
       this.wasGroundedPrev = true;
       this.coyoteTimeLeft = 0;
@@ -5854,38 +6099,38 @@ export class PlanetGameEngine {
       this.activeSlideRide = null;
       this.slideHasQuat = false;
       this.slideBankRoll = 0;
-      this.localRig.animState.landSquash = 0.28;
-      this.audio.playLanding('grass', 3.4);
+      this.slideEntryBlend = 1;
+      this.localRig.animState.landSquash = 0.24;
+      this.audio.playLanding('grass', 3.2);
       this.emitHudSnapshot(true);
       return;
     }
 
-    const tNext = THREE.MathUtils.clamp(ride.distAlong / slide.length, 0, 1);
-    const ptLocal = this._v2;
-    slide.curve.getPointAt(tNext, ptLocal);
-    slide.curve.getTangentAt(tNext, tangentLocal).normalize();
+    this.sampleSlideLut(lut, ride.distAlong, ptLocal, tangentLocal, upLocal);
 
-    const rightLocal = this._v3.crossVectors(this._worldUpConst, tangentLocal);
-    if (rightLocal.lengthSq() < 1e-4) rightLocal.set(1, 0, 0);
-    rightLocal.normalize();
-    const upLocal = this._v4.crossVectors(tangentLocal, rightLocal).normalize();
-
-    // Gentle dynamic banking roll into curved turns for lifelike fluid motion
+    // Gentle dynamic banking roll into curved turns for liquid-smooth motion
     if (this.slideHasQuat) {
       const turnDot = THREE.MathUtils.clamp(
         this._v5.copy(this.slidePrevTan).cross(tangentLocal).y,
-        -0.15,
-        0.15,
+        -0.14,
+        0.14,
       );
-      const targetBank = THREE.MathUtils.clamp(turnDot * 14.0 * Math.min(1, ride.speed / 12), -0.30, 0.30);
-      this.slideBankRoll = THREE.MathUtils.lerp(this.slideBankRoll, targetBank, 1 - Math.exp(-8 * delta));
+      const targetBank = THREE.MathUtils.clamp(turnDot * 12.0 * Math.min(1, ride.speed / 12), -0.28, 0.28);
+      this.slideBankRoll = THREE.MathUtils.lerp(this.slideBankRoll, targetBank, 1 - Math.exp(-10 * delta));
     }
     this.slidePrevTan.copy(tangentLocal);
 
-    // Seat cat smoothly inside the bottom surface of the fiberglass U-channel trough
+    // Seat cat cleanly inside the bottom surface of the fiberglass U-channel trough
     ptLocal.addScaledVector(upLocal, 0.14);
 
     const worldPos = ptLocal.applyQuaternion(tower.quat).add(tower.basePos);
+    // Smooth entry ease-in so clicking "Deslizar" glides seamlessly onto the chute with zero teleport pop
+    if (this.slideEntryBlend < 1) {
+      this.slideEntryBlend = Math.min(1, this.slideEntryBlend + delta / 0.18);
+      const ease = 1 - (1 - this.slideEntryBlend) * (1 - this.slideEntryBlend);
+      worldPos.lerpVectors(this.slideEntryStartPos, worldPos, ease);
+    }
+
     const worldForward = tangentLocal.applyQuaternion(tower.quat).normalize();
     const worldUp = upLocal.applyQuaternion(tower.quat).normalize();
 
@@ -5906,7 +6151,7 @@ export class PlanetGameEngine {
       this.slideSmoothQuat.copy(this._q1);
       this.slideHasQuat = true;
     } else {
-      this.slideSmoothQuat.slerp(this._q1, 1 - Math.exp(-16 * delta));
+      this.slideSmoothQuat.slerp(this._q1, 1 - Math.exp(-24 * delta));
     }
     this.localRig.root.position.copy(this.playerPos);
     this.localRig.root.quaternion.copy(this.slideSmoothQuat);
@@ -6355,8 +6600,11 @@ export class PlanetGameEngine {
         rp.currentQuat.slerp(rp.targetQuat, lerpAlpha);
       }
 
-      // Lock remote players riding in any hover-ship cleanly onto their exact seat anchor!
+      // Lock remote players riding in any hover-ship or swing cleanly onto their exact seat anchor!
       let seatedInShipAnchor: THREE.Object3D | null = null;
+      let seatedInSwingAnchor: THREE.Object3D | null = null;
+      let remoteSwingAng: number | undefined;
+      let remoteSwingVel: number | undefined;
       for (const sh of this.shipEntities.values()) {
         const sIdx = sh.seats.indexOf(rp.playerId);
         if (sIdx !== -1) {
@@ -6364,10 +6612,25 @@ export class PlanetGameEngine {
           break;
         }
       }
+      if (!seatedInShipAnchor) {
+        for (const sw of this.swingEntities.values()) {
+          const sIdx = sw.state.seats.indexOf(rp.playerId);
+          if (sIdx !== -1) {
+            seatedInSwingAnchor = sw.model.seatAnchors[sIdx];
+            remoteSwingAng = sw.displayAngles[sIdx];
+            remoteSwingVel = sw.displayAngVels[sIdx];
+            break;
+          }
+        }
+      }
 
       if (seatedInShipAnchor) {
         seatedInShipAnchor.getWorldPosition(rp.currentPos);
         seatedInShipAnchor.getWorldQuaternion(rp.currentQuat);
+        rp.isSitting = true;
+      } else if (seatedInSwingAnchor) {
+        seatedInSwingAnchor.getWorldPosition(rp.currentPos);
+        seatedInSwingAnchor.getWorldQuaternion(rp.currentQuat);
         rp.isSitting = true;
       } else {
         const up = this._v2.copy(rp.currentPos).normalize();
@@ -6384,7 +6647,7 @@ export class PlanetGameEngine {
       const groundR = getPlanetSurfaceRadius(up.x, up.y, up.z);
       const alt = Math.max(0, rp.currentPos.length() - groundR);
       const shMat = rp.rig.contactShadow.material as THREE.MeshBasicMaterial;
-      shMat.opacity = seatedInShipAnchor ? 0.2 : Math.max(0.14, 0.70 - alt * 0.05);
+      shMat.opacity = seatedInShipAnchor ? 0.2 : Math.max(0.14, 0.70 - alt * (seatedInSwingAnchor ? 0.025 : 0.05));
       rp.rig.contactShadow.position.y = seatedInShipAnchor ? -0.34 : -alt + 0.05;
 
       const radVel = rp.vel.dot(up);
@@ -6402,6 +6665,8 @@ export class PlanetGameEngine {
         isClimbingTree: rp.isClimbingTree,
         isSitting: rp.isSitting,
         isSliding: rp.isSliding,
+        swingAngle: remoteSwingAng,
+        swingVel: remoteSwingVel,
         climbPhase: rp.climbPhase,
         climbDir: 1,
         emote: rp.emote,
@@ -6443,22 +6708,22 @@ export class PlanetGameEngine {
 
     if (this.activeSwingRide) {
       const sw = this.swingEntities.get(this.activeSwingRide.id);
+      let swSpeed = 0;
       if (sw) {
         const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
+        swSpeed = Math.abs(sw.displayAngVels[gIdx] ?? 0);
         const pivot = sw.model.pivots[gIdx];
         if (pivot) {
+          // Track the cat directly (82%) with a whisper of exact rest-seat stability (4.57m below pivot)
           pivot.getWorldPosition(focusPos);
-          // Keep focus anchored horizontally at the stationary pivot at comfortable seat height
-          const pR = focusPos.length();
-          const gR = getPlanetSurfaceRadius(up.x, up.y, up.z);
-          const restAlt = Math.max(1.2, (pR - gR) * 0.55);
-          focusPos.addScaledVector(up, (gR + restAlt) - pR).lerp(this.playerPos, 0.22);
+          focusPos.addScaledVector(up, -4.57);
+          focusPos.lerp(this.playerPos, 0.82);
         }
       }
-      desiredDist = Math.max(this.camDist, 12.2);
-      posLambda = 7.5;
-      lookLambda = 9.0;
-      targetFov = 60;
+      desiredDist = Math.max(this.camDist, 10.8);
+      posLambda = 16.0;
+      lookLambda = 21.0;
+      targetFov = 58 + Math.min(7.5, swSpeed * 1.55);
     } else if (this.activeSeesawRide) {
       const ss = this.seesawEntities.get(this.activeSeesawRide.id);
       if (ss) {
@@ -6472,9 +6737,9 @@ export class PlanetGameEngine {
       const sh = this.shipEntities.get(this.activeShipRide.id);
       if (sh) targetFov = 58 + Math.min(9, sh.vel.length() * 0.24);
     } else if (this.activeSlideRide) {
-      targetFov = 58 + Math.min(6, this.activeSlideRide.speed * 0.22);
-      posLambda = 10.5;
-      lookLambda = 14.0;
+      targetFov = 58 + Math.min(7, this.activeSlideRide.speed * 0.24);
+      posLambda = 18.0;
+      lookLambda = 24.0;
     }
 
     const horizDist = Math.cos(this.camPitch) * desiredDist;
@@ -6548,7 +6813,7 @@ export class PlanetGameEngine {
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (!gl.fenceSync) {
-      this.frameId = window.setTimeout(cb, 80);
+      this.frameId = window.setTimeout(cb, 0);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -6557,33 +6822,40 @@ export class PlanetGameEngine {
       if (this.disposed) return;
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
+        this.frameId = window.setTimeout(poll, 2);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        this.frameId = window.setTimeout(cb, 0);
       }
     };
-    this.frameId = window.setTimeout(poll, 5);
+    this.frameId = window.setTimeout(poll, 2);
   }
 
   private readonly tick = (): void => {
     if (this.disposed) return;
 
-    const rawDelta = Math.min(0.05, Math.max(0.001, this.clock.getDelta() || 1 / 60));
-    // Smooth frame time slightly to eliminate micro-stutter on variable refresh rate PCs
-    this.smoothedDelta = THREE.MathUtils.lerp(this.smoothedDelta, rawDelta, 0.28);
-    const delta = this.smoothedDelta;
+    const frameNowMs = performance.now();
+    const rawDelta =
+      this.lastTickNowMs > 0
+        ? Math.min(0.05, Math.max(0.001, (frameNowMs - this.lastTickNowMs) * 0.001))
+        : 1 / 60;
+    this.lastTickNowMs = frameNowMs;
+    const delta = rawDelta;
     this.totalElapsed += rawDelta;
 
     // 1. Physics & character updates (playground & ships first so seat anchors and deck carrying are fresh!)
     this.stepPlaygroundVisuals(delta);
     this.stepShips(delta);
     this.stepTrampolines(delta);
-    // Adaptive substepping keeps movement, jumps & planet collisions equally silky at 30/60/120/144 Hz!
-    const physSteps = delta > 0.024 ? Math.min(3, Math.ceil(delta / (1 / 60))) : 1;
+    // Adaptive substepping keeps movement, jumps & planet collisions equally silky at 30/60/120/144/240 Hz!
+    const isSeatedRigid = Boolean(this.activeSeesawRide || this.activeSwingRide || this.activeShipRide || this.activeSlideRide);
+    const physSteps = isSeatedRigid ? 1 : delta > 0.020 ? Math.min(3, Math.ceil(delta / (1 / 60))) : 1;
     const physDt = delta / physSteps;
     for (let p = 0; p < physSteps; p++) {
       this.stepLocalPhysics(physDt);
+    }
+    if (!isSeatedRigid) {
+      this.updateProximityPrompt();
     }
     this.stepYarnBalls(delta);
     this.stepRemotePlayers(delta);
@@ -6940,17 +7212,21 @@ export class PlanetGameEngine {
     if (!this.activeSeesawRide) return;
     this.audio.unlock();
     this.audio.playClick();
-    if (this.connected) {
-      this.multiplayer.rockSeesaw();
-      return;
-    }
+    // Instant zero-latency local impulse (no waiting on server round-trip!)
     const ent = this.seesawEntities.get(this.activeSeesawRide.id);
     if (ent) {
+      ent.lastLocalRockMs = performance.now();
       const sign = this.activeSeesawRide.side === 'A' ? 1 : -1;
       const nA = ent.state.seatsA.filter(Boolean).length;
       const nB = ent.state.seatsB.filter(Boolean).length;
       const boost = nA > 0 && nA === nB ? 1.55 : 0.75;
-      ent.state.angularVel = Math.max(-2.6, Math.min(2.6, ent.state.angularVel + sign * boost));
+      ent.displayAngVel = Math.max(-2.6, Math.min(2.6, ent.displayAngVel + sign * boost));
+      if (!this.connected) {
+        ent.state.angularVel = ent.displayAngVel;
+      }
+    }
+    if (this.connected) {
+      this.multiplayer.rockSeesaw();
     }
   }
 
@@ -6989,24 +7265,30 @@ export class PlanetGameEngine {
       this.audio.unlock();
       this.audio.playClick();
     }
-    const maxAngle = 1.48;
-    const maxVel = 4.65;
-    this.lastLocalSwingPumpMs = performance.now();
-    // Instant local pendulum impulse — buttery smooth, higher arc & zero-latency!
+    const swingGOverL = 12.2;
+    const swingTargetAng = 1.38;
+    const swingMaxVel = 5.10;
+    const swingMaxEnergy = swingGOverL * (1 - Math.cos(swingTargetAng));
+    const now = performance.now();
+    this.lastLocalSwingPumpMs = now;
+    this.lastSwingKeyPumpMs = now;
+    // Instant local phase-aware pump — short quick start, builds faster & higher naturally!
     const ent = this.swingEntities.get(this.activeSwingRide.id);
     if (ent) {
       const gIdx = this.activeSwingRide.level * 3 + this.activeSwingRide.seatIdx;
       const curVel = ent.displayAngVels[gIdx];
       const curAng = ent.displayAngles[gIdx];
-      let dir: number;
-      if (Math.abs(curAng) > maxAngle * 0.82 && Math.sign(curAng) === Math.sign(curVel)) {
-        dir = -Math.sign(curAng);
-      } else if (Math.abs(curVel) > 0.08) {
-        dir = Math.sign(curVel);
-      } else {
-        dir = curAng <= 0 ? 1 : -1;
-      }
-      ent.displayAngVels[gIdx] = Math.max(-maxVel, Math.min(maxVel, curVel + dir * 1.15));
+      const energy = 0.5 * curVel * curVel + swingGOverL * (1 - Math.cos(curAng));
+      const headroom = Math.max(0, 1 - energy / swingMaxEnergy);
+      const phase = 0.38 + 0.62 * Math.pow(Math.max(0, Math.cos(curAng)), 1.25);
+      const dir =
+        Math.abs(curVel) > 0.12
+          ? Math.sign(curVel)
+          : Math.abs(curAng) > 0.08
+            ? -Math.sign(curAng)
+            : -1;
+      const speedBoost = (0.34 + 0.44 * phase) * Math.pow(headroom, 0.68);
+      ent.displayAngVels[gIdx] = Math.max(-swingMaxVel, Math.min(swingMaxVel, curVel + dir * speedBoost));
     }
     if (this.connected) {
       this.multiplayer.pumpSwing();
@@ -7066,11 +7348,13 @@ export class PlanetGameEngine {
     this.audio.playClick();
     this.slideHasQuat = false;
     this.slideBankRoll = 0;
+    this.slideEntryBlend = 0;
+    this.slideEntryStartPos.copy(this.playerPos);
     this.activeSlideRide = {
       towerId: this.nearbySlide.towerId,
       slideIdx: this.nearbySlide.slideIdx,
       distAlong: 0.0,
-      speed: 3.6,
+      speed: 4.2,
     };
     this.isRagdoll = false;
     this.emitHudSnapshot(true);
@@ -7079,14 +7363,21 @@ export class PlanetGameEngine {
   private emitShipSeatScreenPrompts(): void {
     if (!this.onShipSeatPrompts) return;
     if (!this.nearbyShip || this.nearbyShip.availableSeats.length === 0) {
-      this.onShipSeatPrompts([]);
+      if (this.shipPromptsVisible) {
+        this.shipPromptsVisible = false;
+        this.onShipSeatPrompts([]);
+      }
       return;
     }
     const ent = this.shipEntities.get(this.nearbyShip.id);
     if (!ent) {
-      this.onShipSeatPrompts([]);
+      if (this.shipPromptsVisible) {
+        this.shipPromptsVisible = false;
+        this.onShipSeatPrompts([]);
+      }
       return;
     }
+    this.shipPromptsVisible = true;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     const proj = this._v5;
@@ -7880,6 +8171,8 @@ export class PlanetGameEngine {
       if (!this.activeShipRide?.isDriver) {
         this.triggerJump();
       }
+    } else if ((e.code === 'KeyW' || e.code === 'ArrowUp') && !e.repeat && this.activeSwingRide) {
+      this.applySwingPumpImpulse(false);
     } else if (e.code === 'KeyR') {
       this.toggleRagdoll();
     } else if (e.code === 'KeyM') {
@@ -8041,6 +8334,12 @@ export class PlanetGameEngine {
       this.houseTextures.door.normalMap.dispose();
       this.houseTextures.door.roughnessMap.dispose();
       this.houseTextures = null;
+    }
+    if (this.rockTextures) {
+      this.rockTextures.albedoMap.dispose();
+      this.rockTextures.normalMap.dispose();
+      this.rockTextures.roughnessMap.dispose();
+      this.rockTextures = null;
     }
 
     if (this.planet2Group) {
